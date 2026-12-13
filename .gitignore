@@ -13,3 +13,6 @@ json-examples
 /htmlcov/
 /.idea/
 /.scannerwork/
+
+*.egg-info/
+dist/

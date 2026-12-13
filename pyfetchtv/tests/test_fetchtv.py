@@ -11,6 +11,7 @@ from pyfetchtv.api.const.remote_keys import RemoteKey
 from pyfetchtv.api.fetchtv import FetchTV
 
 
+@unittest.skipUnless(os.getenv("FETCHTV_LIVE_TESTS") == "1", "Live FetchTV tests disabled")
 class TestFetchTV(unittest.TestCase):
     dotenv_path = join(dirname(__file__), '.env')
     load_dotenv(dotenv_path)

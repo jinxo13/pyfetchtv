@@ -1,5 +1,5 @@
 FetchTV python library
-Compatible with Python 3.7
+Python 3.12 or newer
 
 ## Description
 Connects to the FetchTV ecosystem allowing:
@@ -24,10 +24,13 @@ The primary classes are:
   * Record/Cancel a series
 
 ## Installing
-Add the respective version to your ```requirements.txt``` file
-```
-git+https://github.com/jinxo13/pyfetchtv@v0.4.9#egg=pyfetchtv
-```
+Run `python -m pip install .` from this checkout. For offline tests install
+`python -m pip install -r requirements.txt` and run `python -m unittest discover`.
+Live tests require credentials and explicit opt-in with `FETCHTV_LIVE_TESTS=1`.
+
+Login returns False on rejection or transport failure. Inspect `client.login_error`
+for the API code or a local error category. Always close the client or use a
+context manager, including when login fails.
 
 ## Example Usage
 Refer to the examples in ```test/examples```
