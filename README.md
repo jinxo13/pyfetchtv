@@ -1,5 +1,6 @@
-FetchTV python library
-Python 3.12 or newer
+# pyfetchtv
+
+Requires **Python 3.12 or newer**.
 
 ## Description
 Connects to the FetchTV ecosystem allowing:
@@ -10,154 +11,149 @@ Connects to the FetchTV ecosystem allowing:
 The API retrieves and maintains the FetchTV data locally.
 The primary classes are:
 * **FetchTV** - Primary object to interact with FetchTV
-  * Login with authorisation code and PIN
+  * Login with activation code and PIN
   * Access a FetchTV Box
   * Access the Electronic Program Guide (EPG)
   * Subscribe a callback for events
-  
 
 * **FetchTvBox** - Represents a FetchTV box, allowing checking state and calling functions.
-  * Returned from FetchTV by: ```fetchtv.get_boxes(), fetchtv.get_box(<terminal_id>)```
+  * Use `client.get_boxes()` for all boxes or `client.get_box(terminal_id)` for one box.
   * Send Remote Key (Play, Pause, etc...)
   * Record/Cancel a program
   * List/delete recordings
   * Record/Cancel a series
 
-## Installing
-Run `python -m pip install .` from this checkout. For offline tests install
-`python -m pip install -r requirements.txt` and run `python -m unittest discover`.
-Live tests require credentials and explicit opt-in with `FETCHTV_LIVE_TESTS=1`.
+## Installation
 
-Login returns False on rejection or transport failure. Inspect `client.login_error`
-for the API code or a local error category. Always close the client or use a
-context manager, including when login fails.
+From the repository root, run `python -m pip install .` in your virtual environment.
 
-## Example Usage
-Refer to the examples in ```test/examples```
+## List your boxes
+
+Set the `ACTIVATION_CODE` and `PIN` environment variables before running this example.
+Box discovery happens asynchronously, so the example waits up to ten seconds.
+The context manager closes the client even if login fails.
+
 ```python
 import os
-import pprint
-import sys
 import time
-import logging
-from os.path import join, dirname
 
-from dotenv import load_dotenv
+from pyfetchtv.api.fetchtv import FetchTV
+
+with FetchTV() as client:
+    if not client.login(os.environ["ACTIVATION_CODE"], os.environ["PIN"]):
+        raise SystemExit(f"FetchTV login failed ({client.login_error})")
+
+    for _ in range(10):
+        if client.get_boxes():
+            break
+        time.sleep(1)
+
+    boxes = client.get_boxes().copy()
+    if not boxes:
+        raise SystemExit("No boxes found. Check that your FetchTV box is online.")
+
+    for terminal_id, box in boxes.items():
+        print(terminal_id, box.label)
+```
+
+`login()` returns `False` on failure. Check `client.login_error` for an API error
+code, an HTTP status such as `HTTP_401`, or `TIMEOUT`, `NETWORK_ERROR` or
+`INVALID_RESPONSE`. API requests use a 5-second connection timeout and a
+30-second read timeout.
+
+## Tests
+
+From the repository root, install the test dependencies and run the offline suite.
+
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover
+```
+
+Live tests require `ACTIVATION_CODE` and `PIN` in the environment or in
+`pyfetchtv/tests/.env`. To opt in for one run on Linux or macOS, use
+`FETCHTV_LIVE_TESTS=1 python -m unittest discover`.
+
+## Playback and recording controls
+
+**This example changes playback, starts and cancels a recording, and deletes
+matching recordings, including any existing recordings with the same program ID.**
+
+To use it, indent the following code inside the `with` block after listing the
+boxes. Replace the placeholder with the terminal ID of the box you want to control.
+
+```python
+import logging
+import pprint
 
 from pyfetchtv.api.const.remote_keys import RemoteKey
-from pyfetchtv.api.fetchtv import FetchTV
 from pyfetchtv.api.fetchtv_box_interface import RecordProgramParameters
-from pyfetchtv.api.fetchtv_interface import SubscriberMessage
 from pyfetchtv.api.json_objects.set_top_box import PlayState
 
-CMD_DELAY = 5
+terminal_id = "YOUR_TERMINAL_ID"
+if terminal_id not in boxes:
+    raise SystemExit("Unknown terminal ID")
 
+CMD_DELAY = 5
 pp = pprint.PrettyPrinter(indent=2)
 
-dotenv_path = join(dirname(__file__), '../.env')
-load_dotenv(dotenv_path)
+# Turn on
+box = client.get_box(terminal_id)
+if box.state.play_state == PlayState.IDLE:
+    print(f'\n--> Turning {box.label} on.')
+    box.send_key(RemoteKey.Power)
+    time.sleep(CMD_DELAY)
 
-logger = logging.getLogger()
-# logger.level = logging.DEBUG
-# stream_handler = logging.StreamHandler(sys.stdout)
-# logger.addHandler(stream_handler)
+# Pause
+print(f'\n--> Pause')
+box.send_key(RemoteKey.PlayPause)
+time.sleep(CMD_DELAY)
 
+# Play
+print(f'\n--> Play')
+box.send_key(RemoteKey.PlayPause)
+time.sleep(CMD_DELAY)
 
-def callback(msg: SubscriberMessage):
-    print(f'Received Message: {msg.group} - {msg.command}')
-    print('-->' + str(msg.message))
+# Stop (goes back to live TV)
+print(f'\n--> Stop')
+box.send_key(RemoteKey.Stop)
+time.sleep(CMD_DELAY)
 
+# Retrieve current program
+program = box.get_current_program()
+if not program:
+    logging.error(f'No current program TV found on FetchTV box {box.label}.')
+    raise SystemExit(1)
 
-if __name__ == "__main__":
+print(f'\n--> Current program')
+print(program.to_dict())
 
-    fetchtv = FetchTV(ping_sec=60)
-    fetchtv.add_subscriber('me', callback)
+# Record current program
+print(f'\n--> Record current program')
+box.record_program(RecordProgramParameters(
+    channel_id=box.state.channel_id,
+    program_id=program.program_id,
+    epg_program_id=program.epg_program_id))
+time.sleep(CMD_DELAY)
 
-    print(f'\n--> Login to FetchTV')
-    if not fetchtv.login(os.environ.get('ACTIVATION_CODE'), os.environ.get('PIN')):
-        logger.error('Login to FetchTV failed, check activation code and pin are correct.')
-        exit(1)
+# List scheduled recordings
+print(f'\n--> Recordings...')
+pp.pprint([rec.name for rec in box.recordings.future.values()])
 
-    try:
-        # Wait for box
-        for _ in range(10):
-            if len(fetchtv.get_boxes()) > 0:
-                break
-            time.sleep(1)
+# Cancel recording
+print(f'\n--> Cancel recording')
+box.cancel_recording(program.program_id)
+time.sleep(CMD_DELAY)
 
-        if len(fetchtv.get_boxes()) == 0:
-            logger.error('No boxes found. Check your FetchTV box is on.')
-            exit(0)
+# List stored recording
+print(f'\n--> Stored recording')
+pp.pprint([rec.dlna_url for rec in box.recordings.items.values() if rec.program_id == program.program_id
+           and not rec.pending_delete])
 
-        # Print box status
-        terminal_id = ''
-        print(f'\n--> FetchTV Boxes')
-        for box in fetchtv.get_boxes().values():
-            print(f'Box Id: {box.terminal_id}, Name: {box.label}')
-            print('-->' + str(box.state.to_dict()))
-            if not terminal_id:
-                terminal_id = box.terminal_id
-
-        # Turn on
-        box = fetchtv.get_box(terminal_id)
-        if box.state.play_state == PlayState.IDLE:
-            print(f'\n--> Turning {box.label} on.')
-            box.send_key(RemoteKey.Power)
-            time.sleep(CMD_DELAY)
-
-        # Pause
-        print(f'\n--> Pause')
-        box.send_key(RemoteKey.PlayPause)
-        time.sleep(CMD_DELAY)
-
-        # Play
-        print(f'\n--> Play')
-        box.send_key(RemoteKey.PlayPause)
-        time.sleep(CMD_DELAY)
-
-        # Stop (goes back to live TV)
-        print(f'\n--> Stop')
-        box.send_key(RemoteKey.Stop)
-        time.sleep(CMD_DELAY)
-
-        # Retrieve current program
-        program = box.get_current_program()
-        if not program:
-            logger.error(f'No current program TV found on FetchTV box {box.label}.')
-            exit(1)
-
-        print(f'\n--> Current program')
-        print(program.to_dict())
-
-        # Record current program
-        print(f'\n--> Record current program')
-        box.record_program(RecordProgramParameters(
-            channel_id=box.state.channel_id,
-            program_id=program.program_id,
-            epg_program_id=program.epg_program_id))
-        time.sleep(CMD_DELAY)
-
-        # List recordings for today
-        print(f'\n--> Recordings...')
-        pp.pprint([rec.name for rec in box.recordings.future.values()])
-
-        # Cancel recording
-        print(f'\n--> Cancel recording')
-        box.cancel_recording(program.program_id)
-        time.sleep(CMD_DELAY)
-
-        # List stored recording
-        print(f'\n--> Stored recording')
-        pp.pprint([rec.dlna_url for rec in box.recordings.items.values() if rec.program_id == program.program_id
-                   and not rec.pending_delete])
-
-        # Delete recording
-        print(f'\n--> Delete recording')
-        recording_ids = [rec.id for rec in box.recordings.items.values()
-                         if rec.program_id == program.program_id and not rec.pending_delete]
-        box.delete_recordings(recording_ids)
-        time.sleep(CMD_DELAY)
-
-    finally:
-        fetchtv.close()
+# Delete recording
+print(f'\n--> Delete recording')
+recording_ids = [rec.id for rec in box.recordings.items.values()
+                 if rec.program_id == program.program_id and not rec.pending_delete]
+box.delete_recordings(recording_ids)
+time.sleep(CMD_DELAY)
 ```
