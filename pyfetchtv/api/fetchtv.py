@@ -24,7 +24,6 @@ STANDARD_HEADERS = {
     "X-FTV-Capabilities": "no_pin,android,v3.21.1.4988,tenplay_v2",
     "X-FTV-Timeout": "3",
     "X-FTV-DeviceID": "xxxx",
-    "Accept-Encoding": "gzip, deflate, br"
 }
 
 logger = logging.getLogger(__name__)
@@ -75,6 +74,8 @@ class FetchTV(FetchTvInterface):
     def __update_epg(self):
         if not self.__epg_channels:
             response = self.__request('get epg channels', URL_EPG_CHANNELS, {})
+            if not response:
+                return
             self.__epg_channels = {k: EpgChannel(v) for k, v in response['channels'].items()}
             self.__epg_regions = {k: EpgRegion(v, k) for k, v in response['region_details'].items()}
 
@@ -98,7 +99,8 @@ class FetchTV(FetchTvInterface):
                 "include_catchup": 0
             }
             response = self.__request('update epg', URL_EPG, params)
-            self.__epg = response
+            if response:
+                self.__epg = response
 
     def get_epg(self, for_date=None) -> Dict[str, List[Program]]:
         result = {}
@@ -183,6 +185,7 @@ class FetchTV(FetchTvInterface):
         self.__message_handler = FetchTvMessageHandler('FetchTv', self, ping_sec)
         self.__epg_lock = threading.Lock()
         self.__epg_thread = None
+        self.login_error: str | None = None
 
     def get_boxes(self):
         return self.__set_top_boxes
@@ -192,18 +195,21 @@ class FetchTV(FetchTvInterface):
 
     def close(self):
         self.__connected = False
-        self.__session.close()
-        try:
+        if self.__epg_thread is not None:
             self.__epg_thread.join(timeout=10)
-        except TimeoutError:
-            pass
         self.__message_handler.close()
+        self.__session.close()
 
     def login(self, activation_code: str, pin: str) -> bool:
+        self.login_error = None
         params = {}
         data = {"activation_code": activation_code, "pin": pin}
         response = self.__request('login', URL_AUTHENTICATE, params, data)
         if not response:
+            return False
+        cookie = self.__session.cookies.get("auth")
+        if not cookie or not isinstance(response.get("terminals"), list):
+            self.login_error = "INVALID_RESPONSE"
             return False
         logger.info("FetchTV --> login successful.")
         self.__account = Account(response)
@@ -212,7 +218,7 @@ class FetchTV(FetchTvInterface):
         self.__epg_thread.start()
         self.__message_handler.connect(
             url=URL_MESSAGES,
-            cookie="auth=" + self.__session.cookies.get('auth')
+            cookie="auth=" + cookie
         )
         for box in self.__account.terminals.values():
             logger.info(f"FetchTV --> Found box [{box.friendly_name}], Status: [{box.status}:{box.activation_status}]")
@@ -223,23 +229,26 @@ class FetchTV(FetchTvInterface):
         self.__update_epg()
 
     def __request(self, action: str, url: str, params: dict, data: dict = None):
-        response = self.__session.post(
-            url=URL_AUTHENTICATE,
-            params=params,
-            headers=STANDARD_HEADERS,
-            data=data
-        ) if data else \
-            self.__session.get(
-                url=url,
-                params=params,
-                headers=STANDARD_HEADERS
+        try:
+            response = self.__session.request(
+                "POST" if data is not None else "GET", url,
+                params=params, headers=STANDARD_HEADERS, data=data, timeout=(5, 30),
             )
-        if response.status_code != 200:
-            logger.error(f"FetchTV --> {action} failed. {response.status_code}: {response.text}")
-            return None
-        response = response.json()
-        if response['__meta__']['error']:
-            logger.error(
-                f"FetchTV --> {action} failed. {response['__meta__']['error']}: {response['__meta__']['message']}")
-            return None
-        return response
+            if response.status_code != 200:
+                error = f"HTTP_{response.status_code}"
+            else:
+                payload = response.json()
+                error = payload["__meta__"]["error"]
+                if not error:
+                    return payload
+        except requests.Timeout:
+            error = "TIMEOUT"
+        except (ValueError, KeyError, TypeError):
+            error = "INVALID_RESPONSE"
+        except requests.RequestException:
+            error = "NETWORK_ERROR"
+
+        if action == "login":
+            self.login_error = str(error)
+        logger.error("FetchTV %s failed (%s)", action, error)
+        return None

@@ -1,5 +1,5 @@
 URL_BASE_STATIC = 'https://static.fetchtv.com.au'
-URL_BASE_APIS = 'https://apis.fetchtv.com.au/'
+URL_BASE_APIS = 'https://apis.fetchtv.com.au'
 URL_AUTHENTICATE = f'{URL_BASE_APIS}/v3/authenticate'
 URL_MESSAGES = 'wss://messages.fetchtv.com.au/v2/message/ws/messages'
 URL_EPG = f'{URL_BASE_APIS}/v2/epg/programslist'

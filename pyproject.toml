@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyfetchtv"
+dynamic = ["version"]
+description = "FetchTV library"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{name = "Hamish McNeish"}]
+dependencies = [
+    "requests>=2.32,<3",
+    "jsonpath-ng>=1.7,<2",
+    "websocket-client>=1.8,<2",
+    "fuzzy-match==0.0.1",
+    "numpy>=2,<3",
+]
+
+[project.optional-dependencies]
+test = ["python-dotenv>=1,<2"]
+
+[project.urls]
+Repository = "https://github.com/jinxo13/pyfetchtv"
+
+[tool.setuptools.dynamic]
+version = {attr = "pyfetchtv._version.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["pyfetchtv*"]
+exclude = ["pyfetchtv.tests*"]
