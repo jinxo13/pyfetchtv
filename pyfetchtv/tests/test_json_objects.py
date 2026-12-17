@@ -163,6 +163,46 @@ class EpgObjectTests(unittest.TestCase):
         self.assertNotEqual(a, "News")
         self.assertEqual(a.synopsis, "")  # unknown synopsis id
 
+    def test_program_reads_live_fields_by_name(self):
+        fields = fixtures.LIVE_PROGRAM_FIELDS
+        program = Program(fixtures.program_row(fields=fields), {"1": "A synopsis"}, fields)
+        self.assertEqual((program.program_id, program.epg_program_id), ("p1", "EP1"))
+        self.assertEqual(program.synopsis, "A synopsis")
+        self.assertEqual((program.get("series_crid"), program.get("program_crid")), ("crid://s/1", "crid://p/1"))
+        self.assertEqual(program.get("episode_id"), 77)
+        self.assertEqual(program.fields, fields)
+
+    def test_program_field_order_does_not_matter(self):
+        fields = list(reversed(fixtures.LIVE_PROGRAM_FIELDS))
+        program = Program(fixtures.program_row(fields=fields), {"1": "A synopsis"}, fields)
+        self.assertEqual((program.program_id, program.title, program.start, program.end), ("p1", "News", 1000, 2000))
+        self.assertEqual((program.epg_program_id, program.series_link, program.series_id), ("EP1", "SL", "SID"))
+        self.assertEqual((program.episode_title, program.series_no, program.episode_no), ("Ep", "1", "2"))
+        self.assertEqual((program.rating, program.warnings, program.flags, program.genre), ("PG", "", 0, "News"))
+        self.assertEqual(program.synopsis, "A synopsis")
+        self.assertEqual(program, Program(fixtures.program_row(), {}))
+
+    def test_program_missing_fields_use_defaults(self):
+        fields = ["id", "title", "start", "end", "not_in_row"]
+        program = Program(["p1", "News", 1, 2], None, fields)
+        self.assertIsNone(program.epg_program_id)
+        self.assertEqual((program.episode_title, program.series_no, program.episode_no), ("", "", ""))
+        self.assertIsNone(program.get("not_in_row"))
+        self.assertEqual(program.get("series_crid", "none"), "none")
+        self.assertEqual(program.synopsis, "")
+        self.assertEqual(program.fields, ["id", "title", "start", "end"])
+        hash(program)
+
+    def test_program_hash_tolerates_null_values(self):
+        row = fixtures.program_row()
+        row[10:13] = [None, None, 3]  # episode_title, series_no, episode_no as the guide may send them
+        self.assertEqual(Program(row, {}), Program(list(row), {}))
+
+    def test_program_to_dict(self):
+        fields = fixtures.LIVE_PROGRAM_FIELDS
+        result = Program(fixtures.program_row(fields=fields), {}, fields).to_dict()
+        self.assertEqual((result["program_id"], result["epg_program_id"]), ("p1", "EP1"))
+
     def test_epg_channel_and_region(self):
         channel = EpgChannel(fixtures.EPG_CHANNELS_JSON["channels"]["500"])
         self.assertEqual((channel.id, channel.name, channel.regions, channel.type), (500, "ABC HD", [1], "tv"))

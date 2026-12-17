@@ -97,6 +97,7 @@ class ReceiveTests(unittest.TestCase):
     def setUp(self):
         self.fetchtv = MagicMock()
         self.box = MagicMock()
+        self.box.process_message_events.side_effect = lambda message: [self.box.process_message(message)]
         self.fetchtv.get_box.return_value = self.box
         self.handler = FetchTvMessageHandler("test", self.fetchtv)
         self.handler.send_message = MagicMock()
@@ -110,6 +111,14 @@ class ReceiveTests(unittest.TestCase):
         self.fetchtv.publish_to_subscribers.assert_called_once_with(self.box.process_message.return_value)
         self.assertEqual(self.handler.messages, [self.box.process_message.return_value])
         self.assertIsNotNone(self.handler.last_received)
+
+    def test_every_event_from_one_message_is_recorded_and_published_in_order(self):
+        self.box.process_message_events.side_effect = None
+        self.box.process_message_events.return_value = ["added", "cancelled", "list"]
+        self.receive(envelope("SERIES_TAG_LIST", []))
+        self.assertEqual([c.args[0] for c in self.fetchtv.publish_to_subscribers.call_args_list],
+                         ["added", "cancelled", "list"])
+        self.assertEqual(self.handler.messages, ["added", "cancelled", "list"])
 
     def test_only_the_latest_eleven_messages_are_kept(self):
         for i in range(15):

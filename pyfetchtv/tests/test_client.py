@@ -307,6 +307,26 @@ class GuideQueryTests(unittest.TestCase):
         self.assertEqual(self.client.find_program("zzzzzzzz"), [])
 
 
+class GuideQueryReorderedFieldsTests(GuideQueryTests):
+    """The same queries when the guide sends its fields in another order: they are read by name"""
+
+    def setUp(self):
+        self.client = FetchTV()
+        self.client._FetchTV__epg = fixtures.epg_json(reversed(fixtures.LIVE_PROGRAM_FIELDS))
+
+    def test_programs_carry_the_guide_field_names(self):
+        program = self.client.get_program(Channel(fixtures.channel_json("10", 500)), 1500)
+        self.assertEqual((program.program_id, program.epg_program_id), ("p1", "EP1"))
+        self.assertEqual(program.get("series_crid"), "crid://s/1")
+        program = self.client.get_epg(for_date=_Date(0.0))["500"][1]
+        self.assertEqual((program.title, program.episode_title), ("Hunted", "Chase"))
+
+    def test_find_program_tolerates_a_null_episode_title(self):
+        fields = self.client.epg["__meta__"]["program_fields"]
+        self.client.epg["channels"]["501"][0][fields.index("episode_title")] = None
+        self.assertEqual(self.client.find_program("News")[0]["program"].title, "News")
+
+
 class _Date:
     """A minimal datetime stand-in: timestamp() in seconds, plus timedelta arithmetic"""
 

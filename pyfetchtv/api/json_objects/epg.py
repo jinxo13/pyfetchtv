@@ -1,17 +1,40 @@
-from typing import Dict
+from typing import Dict, List, Optional, Sequence
 
 from pyfetchtv.api.json_objects.json_object import JsonObject
 
+# The guide's field order before program_fields was read by name. Used when no field list is given.
+DEFAULT_PROGRAM_FIELDS = ('id', 'title', 'start', 'end', 'synopsis_id', 'rating', 'warnings', 'flags', 'genre',
+                          'series_link', 'episode_title', 'series_no', 'episode_no', 'series_id', 'program_id')
+
 
 class Program(JsonObject):
+    """
+    One guide programme: a row of the EPG response, read by the names in ``__meta__.program_fields``.
 
-    def __init__(self, json, synopses: Dict[str, str]):
-        super().__init__(json)
+    Note the naming: the guide's ``id`` field is :attr:`program_id`, and the guide's ``program_id`` field is
+    :attr:`epg_program_id` (the value ``RecordProgramParameters.epg_program_id`` expects).
+    """
+
+    def __init__(self, json: Sequence, synopses: Dict[str, str], fields: Optional[Sequence[str]] = None):
+        super().__init__({})
         self.__values = json
-        self.__synopsis = synopses[str(self.synopsis_id)] if str(self.synopsis_id) in synopses else ''
+        self.__index = {name: pos for pos, name in enumerate(fields or DEFAULT_PROGRAM_FIELDS)}
+        self.__synopsis = (synopses or {}).get(str(self.synopsis_id), '')
+
+    def get(self, field: str, default=None):
+        """The value of a guide field by its name in program_fields, or default if the guide does not have it"""
+        pos = self.__index.get(field)
+        if pos is None or pos >= len(self.__values):
+            return default
+        return self.__values[pos]
+
+    @property
+    def fields(self) -> List[str]:
+        """The guide field names available for this programme"""
+        return [name for name, pos in self.__index.items() if pos < len(self.__values)]
 
     def __hash__(self):
-        return hash(self.title + self.episode_title + self.series_no + self.episode_no)
+        return hash((self.title, self.episode_title, self.series_no, self.episode_no))
 
     def __eq__(self, other):
         return isinstance(other, Program) and hash(other) == hash(self)
@@ -22,60 +45,60 @@ class Program(JsonObject):
 
     @property
     def program_id(self) -> str:
-        return self.__values[0]
+        return self.get('id')
 
     @property
     def title(self) -> str:
-        return self.__values[1]
+        return self.get('title', '')
 
     @property
     def start(self) -> int:
-        return self.__values[2]
+        return self.get('start')
 
     @property
     def end(self) -> int:
-        return self.__values[3]
+        return self.get('end')
 
     @property
     def synopsis_id(self) -> int:
-        return self.__values[4]
+        return self.get('synopsis_id')
 
     @property
     def rating(self) -> int:
-        return self.__values[5]
+        return self.get('rating')
 
     @property
     def warnings(self) -> str:
-        return self.__values[6]
+        return self.get('warnings')
 
     @property
     def flags(self) -> int:
-        return self.__values[7]
+        return self.get('flags')
 
     @property
     def genre(self) -> str:
-        return self.__values[8]
+        return self.get('genre')
 
     @property
     def series_link(self) -> str:
-        return self.__values[9]
+        return self.get('series_link')
 
     @property
     def episode_title(self) -> str:
-        return self.__values[10]
+        return self.get('episode_title', '')
 
     @property
     def series_no(self) -> str:
-        return self.__values[11]
+        return self.get('series_no', '')
 
     @property
     def episode_no(self) -> str:
-        return self.__values[12]
+        return self.get('episode_no', '')
 
     @property
     def series_id(self) -> str:
-        return self.__values[13]
+        return self.get('series_id')
 
     @property
     def epg_program_id(self) -> str:
-        return self.__values[14]
+        return self.get('program_id')

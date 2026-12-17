@@ -46,23 +46,38 @@ def box_json():
 
 
 def envelope(msg_type, data=None, sender=TERMINAL_ID, **extra):
-    message = {"type": msg_type, "data": data or {}}
+    message = {"type": msg_type, "data": {} if data is None else data}
     message.update(extra)
     return {"sender": sender, "message": message}
 
 
-def program_row(program_id="p1", title="News", start=1000, end=2000, synopsis_id=1, episode_title="Ep"):
-    return [program_id, title, start, end, synopsis_id, "PG", "", 0, "News", "SL", episode_title, "1", "2", "SID", "EP1"]
+# program_fields as the live guide sends them (Dec 2026). Field 14 is "program_id".
+LIVE_PROGRAM_FIELDS = ["id", "title", "start", "end", "synopsis_id", "rating", "warnings", "flags", "genre",
+                       "series_link", "episode_title", "series_no", "episode_no", "series_id", "program_id",
+                       "series_crid", "program_crid", "episode_id", "team1", "team2", "match_id", "competition_id",
+                       "sport_id", "hashed_program_id"]
+LEGACY_PROGRAM_FIELDS = LIVE_PROGRAM_FIELDS[:15]
 
 
-def epg_json():
-    fields = ["id", "title", "start", "end", "synopsis_id", "rating", "warnings", "flags", "genre",
-              "series_link", "episode_title", "series_no", "episode_no", "series_id", "epg_program_id"]
+def program_row(program_id="p1", title="News", start=1000, end=2000, synopsis_id=1, episode_title="Ep",
+                fields=None):
+    """A guide row with its values in the order of fields (default: the legacy 15-field order)"""
+    values = {"id": program_id, "title": title, "start": start, "end": end, "synopsis_id": synopsis_id,
+              "rating": "PG", "warnings": "", "flags": 0, "genre": "News", "series_link": "SL",
+              "episode_title": episode_title, "series_no": "1", "episode_no": "2", "series_id": "SID",
+              "program_id": "EP1", "series_crid": "crid://s/1", "program_crid": "crid://p/1",
+              "episode_id": 77, "hashed_program_id": "h1"}
+    return [values.get(name) for name in (fields or LEGACY_PROGRAM_FIELDS)]
+
+
+def epg_json(fields=None):
+    fields = list(fields or LIVE_PROGRAM_FIELDS)
     return {
-        "__meta__": {"error": None, "program_fields": ["id", "title", "start", "end"] + fields[4:]},
+        "__meta__": {"error": None, "program_fields": fields},
         "synopses": {"1": "A synopsis"},
-        "channels": {"500": [program_row("p1", "News", 1000, 2000), program_row("p2", "Hunted", 2000, 3000, 2, "Chase")],
-                     "501": [program_row("p3", "News", 1000, 2000)]},
+        "channels": {"500": [program_row("p1", "News", 1000, 2000, fields=fields),
+                             program_row("p2", "Hunted", 2000, 3000, 2, "Chase", fields=fields)],
+                     "501": [program_row("p3", "News", 1000, 2000, fields=fields)]},
     }
 
 

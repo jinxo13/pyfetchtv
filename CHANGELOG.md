@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `SERIES_TAG_LIST` messages are parsed: `recordings.series` is replaced by the box's list, and subscribers get
+  a `SERIES_ADDED` or `SERIES_CANCELLED` event for each change, then `SERIES_TAG_LIST` (group `SERIES`) with
+  the whole list. The box confirms series changes this way rather than with `RECORDINGS_UPDATE`.
+- `FetchTvBox.process_message_events()` returns every event a message produces; `process_message()` still
+  returns one (the last).
+- `Program.get(name, default)` reads any guide field by its `program_fields` name (for example
+  `series_crid`, `program_crid`), and `Program.fields` lists them.
+
+### Fixed
+- Guide programmes are read by field name from `__meta__.program_fields` instead of by position.
+  `Program(row, synopses)` without a field list still uses the old order. The guide's `program_id` field
+  remains `Program.epg_program_id` and its `id` field remains `Program.program_id`.
+- `Program` hashing no longer fails when episode title or numbers are null or not strings, and
+  `find_program` tolerates a null title or episode title.
+- `SERIES_TAG_SET` for a series that is already known replaces it instead of adding a duplicate.
+- `RECORDINGS_UPDATE` batches are processed update by update, each producing an event. Previously only the
+  first and last updates were read, so a batch that mixed series tag and recording updates (as the box
+  sends when a series is tagged or cancelled) raised `KeyError: 'recording'`, and an episode cancelled
+  along with its series stayed in `recordings.future`. Series updates other than set/cancel (for example
+  `SERIES_TAG_MODIFIED`) refresh a known series in place; later recording updates (for example
+  `RECORDING_START_END_ADJUSTED`) refresh a future recording.
+
 ## 0.6.0 (2026-12-17)
 
 ### Fixed

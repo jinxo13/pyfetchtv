@@ -30,7 +30,18 @@ class FetchTvBox(FetchTvBoxInterface):
     def is_alive(self):
         self.__msg_handler.send_is_alive(self.terminal_id)
 
-    def process_message(self, message: dict):
+    def process_message(self, message: dict) -> SubscriberMessage:
+        return self.process_message_events(message)[-1]
+
+    def process_message_events(self, message: dict) -> List[SubscriberMessage]:
+        msg_type = message['message']['type']
+        if msg_type == MessageTypeIn.SERIES_TAG_LIST.name:
+            return self.__process_series_tag_list(message['message'].get('data'))
+        if msg_type == MessageTypeIn.RECORDINGS_UPDATE.name:
+            return self.__process_recordings_update(message['message'].get('data') or {})
+        return [self.__process_message(message)]
+
+    def __process_message(self, message: dict) -> SubscriberMessage:
         msg_type = message['message']['type']
 
         if msg_type not in MessageTypeIn.__members__:
@@ -72,9 +83,6 @@ class FetchTvBox(FetchTvBoxInterface):
                 if rec.id in recordings_ids:
                     sub_message.append(rec.to_dict())
 
-        elif msg_type == MessageTypeIn.RECORDINGS_UPDATE.name:
-            return self.__process_recordings_update(message['message']['data'])
-
         return self.__result(sub_message, msg_command, msg_group)
 
     def __result(self, sub_message, msg_command: MessageTypeIn, msg_group: MessageType) -> SubscriberMessage:
@@ -84,44 +92,99 @@ class FetchTvBox(FetchTvBoxInterface):
                                  msg_group=msg_group,
                                  terminal_id=self.terminal_id)
 
-    def __process_recordings_update(self, data: dict) -> SubscriberMessage:
+    @staticmethod
+    def __series_tags(data) -> Optional[list]:
+        """The list of series tags in a SERIES_TAG_LIST message's data, or None if it is not recognised"""
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            for key in ('seriesTagList', 'seriesTags', 'series'):
+                if isinstance(data.get(key), list):
+                    return data[key]
+        return None
+
+    def __process_series_tag_list(self, data) -> List[SubscriberMessage]:
+        """
+        Replace the known series with the box's list, and report each series added or cancelled since the last
+        list, followed by the whole list (the box confirms series changes with this, not with RECORDINGS_UPDATE).
+        """
+        tags = self.__series_tags(data)
+        if tags is None:
+            summary = list(data) if isinstance(data, dict) else type(data).__name__
+            logger.warning(f'FetchTV --> Ignoring SERIES_TAG_LIST in an unrecognised shape: {summary}')
+            return [self.__result({}, MessageTypeIn.SERIES_TAG_LIST, MessageType.UNKNOWN)]
+        new = {}
+        for tag in tags:
+            if isinstance(tag, dict) and tag.get('id'):
+                new[tag['id']] = Series(tag)
+            else:
+                logger.warning(f'FetchTV --> Ignoring series tag without an id: {str(tag)[:200]}')
+        old = {s.series_link: s for s in self.recordings.series}
+        events = [self.__result(s.to_dict(), MessageTypeIn.SERIES_ADDED, MessageType.SERIES)
+                  for k, s in new.items() if k not in old]
+        events += [self.__result(s.to_dict(), MessageTypeIn.SERIES_CANCELLED, MessageType.SERIES)
+                   for k, s in old.items() if k not in new]
+        self._recordings.set_series(list(new.values()))
+        events.append(self.__result([s.to_dict() for s in new.values()], MessageTypeIn.SERIES_TAG_LIST,
+                                    MessageType.SERIES))
+        return events
+
+    def __process_recordings_update(self, data: dict) -> List[SubscriberMessage]:
+        """
+        A RECORDINGS_UPDATE carries a batch of updates, which can mix series tag and recording events
+        (for example RECORD_PROGRAM_CANCEL then SERIES_TAG_CANCELLED). Each is applied in order and
+        produces one event.
+        """
         updates = data.get('recordingUpdates') or []
         if not updates:
             logger.warning('FetchTV --> RECORDINGS_UPDATE without any updates')
-            return self.__result({}, MessageTypeIn.RECORDINGS_UPDATE, MessageType.UNKNOWN)
-        first, last = updates[0], updates[-1]
-        event_name = first.get('eventName')
-        msg_command = MessageTypeIn.RECORDINGS_UPDATE
-
-        if event_name == 'SERIES_TAG_CANCELLED':
-            series_link = first['seriesTag']['id']
-            found = [s for s in self.recordings.series if s.series_link == series_link]
-            if not found:
-                logger.warning(f'FetchTV --> Cancelled series {series_link} is not known')
-                return self.__result({}, msg_command, MessageType.UNKNOWN)
-            self.recordings.series.remove(found[0])
-            return self.__result(found[0].to_dict(), MessageTypeIn.SERIES_CANCELLED, MessageType.SERIES)
-
-        if event_name == 'SERIES_TAG_SET':
-            series = Series(first['seriesTag'])
-            self.recordings.series.append(series)
-            return self.__result(series.to_dict(), MessageTypeIn.SERIES_ADDED, MessageType.SERIES)
-
-        recording = Recording(self, last['recording'])
-        # Add to/update recordings list
-        self._recordings.items[recording.id] = recording
-        last_event_name = last.get('eventName')
+            return [self.__result({}, MessageTypeIn.RECORDINGS_UPDATE, MessageType.UNKNOWN)]
         self._recordings.set_active(data.get('activeRecordings', []))
+        events = []
+        for update in updates:
+            if isinstance(update.get('seriesTag'), dict):
+                events.append(self.__process_series_update(update['eventName'], update['seriesTag']))
+            elif isinstance(update.get('recording'), dict):
+                events.append(self.__process_recording_update(update['eventName'], update['recording']))
+            else:
+                logger.warning(f'FetchTV --> Ignoring recording update {update.get("eventName")} '
+                               f'with keys {sorted(update)}')
+        return events or [self.__result({}, MessageTypeIn.RECORDINGS_UPDATE, MessageType.UNKNOWN)]
+
+    def __process_series_update(self, event_name: str, tag: dict) -> SubscriberMessage:
+        series = Series(tag)
+        known = {s.series_link: s for s in self.recordings.series}
+        if event_name == 'SERIES_TAG_CANCELLED':
+            if series.series_link not in known:
+                logger.warning(f'FetchTV --> Cancelled series {series.series_link} is not known')
+                return self.__result({}, MessageTypeIn.RECORDINGS_UPDATE, MessageType.UNKNOWN)
+            self._recordings.set_series([s for k, s in known.items() if k != series.series_link])
+            return self.__result(known[series.series_link].to_dict(), MessageTypeIn.SERIES_CANCELLED,
+                                 MessageType.SERIES)
+        is_new = series.series_link not in known
+        if event_name == 'SERIES_TAG_SET' or not is_new:
+            # Add (SERIES_TAG_SET) or refresh (SERIES_TAG_MODIFIED, SERIES_TAGS_RESCHEDULED, ...) in place
+            known[series.series_link] = series
+            self._recordings.set_series(list(known.values()))
+        if event_name == 'SERIES_TAG_SET' and is_new:
+            return self.__result(series.to_dict(), MessageTypeIn.SERIES_ADDED, MessageType.SERIES)
+        return self.__result(series.to_dict(), MessageTypeIn.RECORDINGS_UPDATE, MessageType.SERIES)
+
+    def __process_recording_update(self, event_name: str, json: dict) -> SubscriberMessage:
+        recording = Recording(self, json)
+        self._recordings.items[recording.id] = recording
+        msg_command = MessageTypeIn.RECORDINGS_UPDATE
         if event_name == 'RECORD_PROGRAM_SUCCESS':
-            # Add to future
             self._recordings.future[recording.id] = recording
             msg_command = MessageTypeIn.RECORD_PROGRAM_SUCCESS
-
-        if last_event_name in ['RECORD_PROGRAM_START', 'RECORD_PROGRAM_STOP', 'RECORD_PROGRAM_CANCEL']:
-            msg_command = MessageTypeIn[last_event_name]
-            if last_event_name in ['RECORD_PROGRAM_STOP', 'RECORD_PROGRAM_CANCEL']:
-                # Remove from future
-                self._recordings.future.pop(recording.id, None)
+        elif event_name in ('RECORD_PROGRAM_STOP', 'RECORD_PROGRAM_CANCEL'):
+            self._recordings.future.pop(recording.id, None)
+            msg_command = MessageTypeIn[event_name]
+        else:
+            if event_name == 'RECORD_PROGRAM_START':
+                msg_command = MessageTypeIn.RECORD_PROGRAM_START
+            if recording.id in self._recordings.future:
+                self._recordings.future[recording.id] = recording  # e.g. RECORDING_START_END_ADJUSTED
         return self.__result(recording.to_dict(), msg_command, MessageType.RECORDING)
 
     def update_media_state(self):

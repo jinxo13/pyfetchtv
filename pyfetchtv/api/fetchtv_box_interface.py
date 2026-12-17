@@ -63,6 +63,14 @@ class FetchTvBoxInterface(SetTopBox, ABC):
         """
         pass
 
+    def process_message_events(self, message: dict) -> list:
+        """
+        Process a received FetchTV message, updating the stored FetchTV box state.
+        :param message: The message to process
+        :return: every subscriber message it produces, in order (process_message returns only the last)
+        """
+        return [self.process_message(message)]
+
     @abstractmethod
     def update_media_state(self):
         """

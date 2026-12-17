@@ -121,6 +121,10 @@ class Recordings(JsonObject):
     def set_future(self, json, tag):
         self.__future = {item['id']: Recording(self.__box, item) for item in self._get_json_value(json, tag, [])}
 
+    def set_series(self, series: List[Series]):
+        """Replace the series list in place, so references to recordings.series stay current"""
+        self.__series[:] = series
+
     def set_active(self, recordings_ids: List[int]):
         self.__active = recordings_ids
 

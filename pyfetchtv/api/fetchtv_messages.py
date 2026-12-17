@@ -144,12 +144,12 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
             self.send_is_alive(terminal_id)
         if not box:
             return
-        msg = box.process_message(message)
-        with self.__lock:
-            if len(self.__messages) > 10:
-                self.__messages.pop(0)
-            self.__messages.append(msg)
-        self.__fetchtv.publish_to_subscribers(msg)
+        for msg in box.process_message_events(message):
+            with self.__lock:
+                if len(self.__messages) > 10:
+                    self.__messages.pop(0)
+                self.__messages.append(msg)
+            self.__fetchtv.publish_to_subscribers(msg)
 
     def record_program(self, terminal_id: str, params: RecordProgramParameters):
         self._call_send_message(terminal_id, MessageTypeOut.RECORD_PROGRAM, requires_settopbox=True, values={

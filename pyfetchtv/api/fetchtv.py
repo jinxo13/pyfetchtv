@@ -128,7 +128,7 @@ class FetchTV(FetchTvInterface):
                 for program in v:
                     if program[pos_end] < for_date or program[pos_start] > to_date:
                         continue
-                    result[k].append(Program(program, synopses))
+                    result[k].append(Program(program, synopses, program_fields))
             return result
 
     @property
@@ -152,7 +152,7 @@ class FetchTV(FetchTvInterface):
             pos_end = program_fields.index('end')
             programs = [program for program in epg if program[pos_start] <= for_time_msec <= program[pos_end]]
             if len(programs) > 0:
-                return Program(programs[0], epg_data['synopses'])
+                return Program(programs[0], epg_data['synopses'], program_fields)
             return None
 
     def find_program(self, name: str):
@@ -164,11 +164,11 @@ class FetchTV(FetchTvInterface):
         results = {}
         synopses = epg_data['synopses']
         for k, v in epg_data['channels'].items():
-            for program in v:
-                match1 = algorithims.trigram(program[program_fields.index('title')], name)
-                match2 = algorithims.trigram(program[program_fields.index('episode_title')], name)
+            for row in v:
+                program = Program(row, synopses, program_fields)
+                match1 = algorithims.trigram(program.title or '', name)
+                match2 = algorithims.trigram(program.episode_title or '', name)
                 if match1 > 0.2 or match2 > 0.2:
-                    program = Program(program, synopses)
                     if hash(program) in results.keys():
                         results[hash(program)]['epg_channels'].append(k)
                         results[hash(program)]['program_ids'].append(program.program_id)
