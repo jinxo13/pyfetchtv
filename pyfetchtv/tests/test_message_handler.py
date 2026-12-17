@@ -77,6 +77,10 @@ class SendTests(unittest.TestCase):
         self.assertEqual((self.last()["type"], self.last()["seriesLink"], self.last()["episodesToKeep"]),
                          ("ENABLE_SERIES_TAG", "S1", 3))
 
+    def test_series_tag_list_request(self):
+        self.handler.send_series_tag_list(TID)
+        self.assertEqual(self.last()["type"], "SERIES_TAG_LIST")
+
     def test_keep_alive_pings_every_terminal(self):
         fetchtv = MagicMock()
         fetchtv.account.terminals = {"a": 1, "b": 2}

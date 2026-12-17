@@ -79,6 +79,34 @@ class Recording(JsonObject):
     def series_id(self) -> str:
         return ''
 
+    @json_property(name='epgProgramId')
+    def epg_program_id(self) -> int:
+        return 0
+
+    @json_property(name='seriesCRID')
+    def series_crid(self) -> str:
+        return ''
+
+    @json_property(name='programCRID')
+    def program_crid(self) -> str:
+        return ''
+
+    @json_property(name='flags')
+    def flags(self) -> int:
+        return 0
+
+    @json_property(name='channelName')
+    def channel_name(self) -> str:
+        return ''
+
+    @json_property(name='channelNumber')
+    def channel_number(self) -> int:
+        return 0
+
+    @json_property(name='parentalLevel')
+    def parental_level(self) -> int:
+        return 0
+
     @json_property(name='episodeId')
     def episode_id(self) -> int:
         return 0

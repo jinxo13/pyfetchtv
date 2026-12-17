@@ -1,3 +1,4 @@
+import threading
 import unittest
 from unittest.mock import MagicMock
 
@@ -277,6 +278,38 @@ class RecordingsUpdateBatchTests(unittest.TestCase):
     def test_active_recordings_are_set_once_per_batch(self):
         self.commands(update(tag_event("SERIES_TAG_MODIFIED", "S1"), active=[3]))
         self.assertEqual(self.box.recordings.active, [3])
+
+
+class RefreshTests(unittest.TestCase):
+    """refresh_future_recordings/refresh_series send a request and wait for the box's reply"""
+
+    def setUp(self):
+        self.handler = MagicMock()
+        self.box = FetchTvBox(self.handler, fixtures.box_json())
+
+    def reply_later(self, message):
+        def send(_terminal_id):
+            threading.Timer(0.05, self.box.process_message_events, args=(message,)).start()
+        return send
+
+    def test_refresh_future_recordings_waits_for_the_list(self):
+        self.handler.send_future_recordings.side_effect = self.reply_later(
+            envelope("FUTURE_RECORDINGS_LIST", [recording_json(42)]))
+        self.assertTrue(self.box.refresh_future_recordings(timeout=5))
+        self.handler.send_future_recordings.assert_called_once_with(fixtures.TERMINAL_ID)
+        self.assertEqual(list(self.box.recordings.future), [42])
+
+    def test_refresh_series_waits_for_the_list(self):
+        self.handler.send_series_tag_list.side_effect = self.reply_later(tag_list("S7"))
+        self.assertTrue(self.box.refresh_series(timeout=5))
+        self.assertEqual([s.series_link for s in self.box.recordings.series], ["S7"])
+
+    def test_refresh_times_out_without_a_reply(self):
+        self.assertFalse(self.box.refresh_future_recordings(timeout=0.05))
+
+    def test_an_earlier_list_does_not_count_as_the_reply(self):
+        self.box.process_message_events(envelope("FUTURE_RECORDINGS_LIST", []))
+        self.assertFalse(self.box.refresh_future_recordings(timeout=0.05))
 
 
 class CommandTests(unittest.TestCase):

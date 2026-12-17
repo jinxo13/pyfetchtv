@@ -98,8 +98,11 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
     def send_future_recordings(self, terminal_id: str):
         self._call_send_message(terminal_id, MessageTypeOut.FUTURE_RECORDINGS_LIST, requires_settopbox=True)
 
+    def send_series_tag_list(self, terminal_id: str):
+        self._call_send_message(terminal_id, MessageTypeOut.SERIES_TAG_LIST, requires_settopbox=True)
+
     def send_delete_recordings(self, terminal_id: str, recording_ids: List[int]):
-        recording_ids = [rid for rid in recording_ids]
+        recording_ids = list(recording_ids)
         self._call_send_message(terminal_id,
                                 MessageTypeOut.PENDING_DELETE_RECORDINGS_BY_ID,
                                 requires_settopbox=True,

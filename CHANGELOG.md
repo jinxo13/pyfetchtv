@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Licensed under the MIT licence.
+
 ### Added
 - `SERIES_TAG_LIST` messages are parsed: `recordings.series` is replaced by the box's list, and subscribers get
   a `SERIES_ADDED` or `SERIES_CANCELLED` event for each change, then `SERIES_TAG_LIST` (group `SERIES`) with
@@ -10,6 +13,16 @@
   returns one (the last).
 - `Program.get(name, default)` reads any guide field by its `program_fields` name (for example
   `series_crid`, `program_crid`), and `Program.fields` lists them.
+- `Program.series_crid`, `program_crid` and `episode_id`.
+- `Channel.number` (the channel number the box shows), `dvb_triplet` with `original_network_id`,
+  `transport_stream_id`, `service_id` and `multiplex` (channels on one multiplex share a tuner; the service
+  id is the programme number in the stream's PAT), `is_primary`, `is_visible`, `regions` and `logo_url(w, h)`.
+- `Recording.epg_program_id`, `series_crid`, `program_crid`, `flags`, `channel_name`, `channel_number` and
+  `parental_level`; `Series.channel_name`, `channel_number`, `episodes_to_keep`, `seasons` and `pinned`.
+- `FetchTvBox.refresh_future_recordings(timeout)` and `refresh_series(timeout)` request the box's scheduled
+  list or series tags and wait for the reply (the cached lists can go stale).
+  `FetchTvMessageHandler.send_series_tag_list()` sends the request.
+- Unknown message types are logged with their data.
 
 ### Fixed
 - Guide programmes are read by field name from `__meta__.program_fields` instead of by position.

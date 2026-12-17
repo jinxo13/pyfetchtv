@@ -102,3 +102,15 @@ class Program(JsonObject):
     @property
     def epg_program_id(self) -> str:
         return self.get('program_id')
+
+    @property
+    def series_crid(self) -> str:
+        return self.get('series_crid')
+
+    @property
+    def program_crid(self) -> str:
+        return self.get('program_crid')
+
+    @property
+    def episode_id(self) -> int:
+        return self.get('episode_id')

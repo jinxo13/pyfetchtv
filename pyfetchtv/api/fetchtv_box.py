@@ -1,4 +1,6 @@
 import logging
+import threading
+from collections import Counter
 from datetime import datetime
 from typing import Optional, List
 
@@ -23,6 +25,31 @@ class FetchTvBox(FetchTvBoxInterface):
     def __init__(self, msg_handler: FetchTvMessagesInterface, json):
         super().__init__(json)
         self.__msg_handler = msg_handler
+        self.__received = Counter()  # message type name -> number processed
+        self.__received_changed = threading.Condition()
+
+    def refresh_future_recordings(self, timeout: float = 20.0) -> bool:
+        """
+        Ask the box for its scheduled recordings and wait until the list has been received.
+        Do not call this from a subscriber callback thread that the reply depends on.
+        :return: True if the list arrived within timeout seconds
+        """
+        return self.__request_and_wait(MessageTypeIn.FUTURE_RECORDINGS_LIST,
+                                       self.__msg_handler.send_future_recordings, timeout)
+
+    def refresh_series(self, timeout: float = 20.0) -> bool:
+        """
+        Ask the box for its series tags and wait until the list has been received.
+        :return: True if the list arrived within timeout seconds
+        """
+        return self.__request_and_wait(MessageTypeIn.SERIES_TAG_LIST,
+                                       self.__msg_handler.send_series_tag_list, timeout)
+
+    def __request_and_wait(self, reply: MessageTypeIn, send, timeout: float) -> bool:
+        with self.__received_changed:
+            before = self.__received[reply.name]
+            send(self.terminal_id)
+            return self.__received_changed.wait_for(lambda: self.__received[reply.name] > before, timeout)
 
     def ping(self):
         self.__msg_handler.send_ping(self.terminal_id)
@@ -36,16 +63,21 @@ class FetchTvBox(FetchTvBoxInterface):
     def process_message_events(self, message: dict) -> List[SubscriberMessage]:
         msg_type = message['message']['type']
         if msg_type == MessageTypeIn.SERIES_TAG_LIST.name:
-            return self.__process_series_tag_list(message['message'].get('data'))
-        if msg_type == MessageTypeIn.RECORDINGS_UPDATE.name:
-            return self.__process_recordings_update(message['message'].get('data') or {})
-        return [self.__process_message(message)]
+            events = self.__process_series_tag_list(message['message'].get('data'))
+        elif msg_type == MessageTypeIn.RECORDINGS_UPDATE.name:
+            events = self.__process_recordings_update(message['message'].get('data') or {})
+        else:
+            events = [self.__process_message(message)]
+        with self.__received_changed:
+            self.__received[msg_type] += 1
+            self.__received_changed.notify_all()
+        return events
 
     def __process_message(self, message: dict) -> SubscriberMessage:
         msg_type = message['message']['type']
 
         if msg_type not in MessageTypeIn.__members__:
-            logger.info(f'FetchTV --> Skipping processing message: {msg_type}')
+            logger.info('FetchTV --> Skipping unknown message %s: %.500s', msg_type, message['message'].get('data'))
             return self.__result({}, MessageTypeIn.UNKNOWN, MessageType.UNKNOWN)
 
         msg_command = MessageTypeIn[msg_type]

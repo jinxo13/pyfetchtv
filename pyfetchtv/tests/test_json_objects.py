@@ -53,7 +53,7 @@ class SetTopBoxTests(unittest.TestCase):
         self.assertEqual(box.dvb_channels, {})
         self.assertEqual(box.recordings.items, {})
         self.assertEqual(box.recordings.active, [])
-        self.assertEqual(box.hardware.name, None)
+        self.assertIsNone(box.hardware.name)
 
     def test_full_dict_expands_nested_objects(self):
         result = self.box.to_dict(full=True)
@@ -117,6 +117,17 @@ class RecordingTests(unittest.TestCase):
         recording.delete()
         self.assertEqual(self.box.recordings.pending_delete, [recording])
 
+    def test_recording_and_series_details(self):
+        rec = Recording(self.box, fixtures.recording_json(epgProgramId=5, seriesCRID="s", programCRID="p", flags=3,
+                                                          channelName="ABC", channelNumber=20, parentalLevel=40))
+        self.assertEqual((rec.epg_program_id, rec.series_crid, rec.program_crid, rec.flags),
+                         (5, "s", "p", 3))
+        self.assertEqual((rec.channel_name, rec.channel_number, rec.parental_level), ("ABC", 20, 40))
+        series = Series(dict(fixtures.series_json(), channelName="ABC", channelNumber=20, episodesToKeep=2,
+                             seasonsVal=1, pinned=True))
+        self.assertEqual((series.channel_name, series.channel_number, series.episodes_to_keep, series.seasons,
+                          series.pinned), ("ABC", 20, 2, 1, True))
+
     def test_recordings_without_optional_lists(self):
         recordings = Recordings(self.box, {"activeRecordings": [1]})
         self.assertEqual(recordings.items, {})
@@ -133,6 +144,26 @@ class ChannelAndAccountTests(unittest.TestCase):
     def test_high_definition_is_inferred_from_name(self):
         self.assertTrue(Channel(fixtures.channel_json(name="ABC HD")).high_definition)
         self.assertFalse(Channel(fixtures.channel_json(name="ABC")).high_definition)
+
+    def test_channel_number_multiplex_and_logo(self):
+        logo = ("http://static.fetchtv.com.au/v4/images/?image_url=http%3A%2F%2Fx%2Flogo.png&size=110x62")
+        channel = Channel(fixtures.channel_json("10", 500, number=20, primary=True, visible=True, regions=[39],
+                                                image=logo, source={"dvb": {"triplet": "4112:579:709"}}))
+        self.assertEqual((channel.number, channel.is_primary, channel.is_visible, channel.regions),
+                         (20, True, True, [39]))
+        self.assertEqual((channel.original_network_id, channel.transport_stream_id, channel.service_id),
+                         (4112, 579, 709))
+        self.assertEqual(channel.multiplex, "4112:579")
+        self.assertEqual(channel.logo_url(300, 169),
+                         "http://static.fetchtv.com.au/v4/images/?image_url=http%3A%2F%2Fx%2Flogo.png&size=300x169")
+
+    def test_channel_without_dvb_source(self):
+        channel = Channel(fixtures.channel_json("10", 500, source={"dvb": {"triplet": "a:b:c"}}, image="x.png"))
+        self.assertIsNone(channel.service_id)
+        self.assertIsNone(channel.multiplex)
+        self.assertEqual(channel.logo_url(), "x.png")
+        bare = Channel(fixtures.channel_json("10", 500))
+        self.assertEqual((bare.number, bare.dvb_triplet, bare.multiplex), (None, '', None))
 
     def test_account_terminals(self):
         account = Account({"terminals": [{"id": "t1", "friendly_name": "Lounge", "pvr": True}]})
@@ -197,6 +228,12 @@ class EpgObjectTests(unittest.TestCase):
         row = fixtures.program_row()
         row[10:13] = [None, None, 3]  # episode_title, series_no, episode_no as the guide may send them
         self.assertEqual(Program(row, {}), Program(list(row), {}))
+
+    def test_program_crids(self):
+        fields = fixtures.LIVE_PROGRAM_FIELDS
+        program = Program(fixtures.program_row(fields=fields), {}, fields)
+        self.assertEqual((program.series_crid, program.program_crid, program.episode_id),
+                         ("crid://s/1", "crid://p/1", 77))
 
     def test_program_to_dict(self):
         fields = fixtures.LIVE_PROGRAM_FIELDS
