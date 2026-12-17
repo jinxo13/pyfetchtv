@@ -71,13 +71,15 @@ class ProcessMessageTests(unittest.TestCase):
         self.assertEqual([s.series_link for s in self.box.recordings.series], ["S2"])
 
     def test_cancelling_an_unknown_series_does_not_raise(self):
-        result = self.process(update({"eventName": "SERIES_TAG_CANCELLED", "seriesTag": {"id": "nope"}}))
+        with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+            result = self.process(update({"eventName": "SERIES_TAG_CANCELLED", "seriesTag": {"id": "nope"}}))
         self.assertEqual(result.group, MessageType.UNKNOWN)
         self.assertEqual(len(self.box.recordings.series), 1)
 
     def test_empty_recording_update_does_not_raise(self):
         for message in (update(), envelope("RECORDINGS_UPDATE", {})):
-            self.assertEqual(self.process(message).group, MessageType.UNKNOWN)
+            with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+                self.assertEqual(self.process(message).group, MessageType.UNKNOWN)
 
     def test_recording_lifecycle(self):
         rec = recording_json(10, 20, "New")

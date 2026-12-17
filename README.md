@@ -80,7 +80,7 @@ coverage report -m
 ```
 
 Live tests require `ACTIVATION_CODE` and `PIN` in the environment or in
-`pyfetchtv/tests/.env`. To opt in for one run on Linux or macOS, use
+`.env` in the repository root (or `pyfetchtv/tests/.env`). To opt in for one run on Linux or macOS, use
 `FETCHTV_LIVE_TESTS=1 python -m unittest discover`.
 
 ## Playback and recording controls

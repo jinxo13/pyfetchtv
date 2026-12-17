@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import requests
 
+from pyfetchtv.api import fetchtv as fetchtv_module
 from pyfetchtv.api.fetchtv import FetchTV
 
 
@@ -11,7 +12,7 @@ class LoginTests(unittest.TestCase):
     def test_rejection_and_cleanup(self, request):
         request.return_value.status_code = 200
         request.return_value.json.return_value = {"__meta__": {"error": "ERR_SUSPENDED"}}
-        with FetchTV() as client:
+        with FetchTV() as client, self.assertLogs(fetchtv_module.logger, "ERROR"):
             self.assertFalse(client.login("example", "test"))
             self.assertEqual(client.login_error, "ERR_SUSPENDED")
             self.assertFalse(client.is_connected)
@@ -21,7 +22,7 @@ class LoginTests(unittest.TestCase):
     def test_bad_responses(self, request):
         request.return_value.status_code = 200
         request.return_value.json.return_value = {}
-        with FetchTV() as client:
+        with FetchTV() as client, self.assertLogs(fetchtv_module.logger, "ERROR"):
             self.assertFalse(client.login("example", "test"))
             self.assertEqual(client.login_error, "INVALID_RESPONSE")
             request.return_value.status_code = 404
