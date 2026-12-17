@@ -246,5 +246,5 @@ class EpgObjectTests(unittest.TestCase):
         self.assertTrue(channel.high_definition)
         self.assertTrue(channel.image_url.endswith("a.png"))
         self.assertEqual(EpgChannel({"flags": 4}).type, "radio")
-        region = EpgRegion(["QLD", "Brisbane"], "1")
-        self.assertEqual((region.id, region.state, region.location), ("1", "QLD", "Brisbane"))
+        region = EpgRegion(["SA", "Adelaide"], "1")
+        self.assertEqual((region.id, region.state, region.location), ("1", "SA", "Adelaide"))

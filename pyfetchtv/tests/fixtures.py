@@ -85,5 +85,5 @@ EPG_CHANNELS_JSON = {
     "__meta__": {"error": None},
     "channels": {"500": {"epg_id": 500, "regions": [1], "name": "ABC HD", "description": "d", "flags": 0,
                          "image": "a.png", "high_definition": False}},
-    "region_details": {"1": ["QLD", "Brisbane"]},
+    "region_details": {"1": ["SA", "Adelaide"]},
 }

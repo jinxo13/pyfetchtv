@@ -204,7 +204,7 @@ class EpgTests(unittest.TestCase):
         with patch.object(client._FetchTV__session, "request", request):
             client._FetchTV__update_epg()
         self.assertEqual(set(client.epg_channels), {"500"})
-        self.assertEqual(client.epg_regions["1"].location, "Brisbane")
+        self.assertEqual(client.epg_regions["1"].location, "Adelaide")
         self.assertEqual(client.epg["synopses"], {"1": "A synopsis"})
         params = calls[-1][1]["params"]
         self.assertEqual(set(params["channel_ids"].split(",")), {"500", "501"})

@@ -16,3 +16,8 @@ json-examples
 
 *.egg-info/
 dist/
+
+# FetchTV-PVR feasibility probe copies and their output (the output holds the box MAC address and IP)
+fetchtv_pvr_probe*.py
+probe_report.json
+probe_state.json
