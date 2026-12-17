@@ -83,12 +83,14 @@ class FetchTvBox(FetchTvBoxInterface):
         msg_command = MessageTypeIn[msg_type]
         if msg_command in [MessageTypeIn.NOW_PLAYING, MessageTypeIn.UNPAUSED]:
             msg_command = MessageTypeIn.PLAYING
-        sub_message = {}
+        data = message['message'].get('data')
+        sub_message = data if isinstance(data, dict) else {}  # passed on as-is for types without special handling
         msg_group = MessageType.UNKNOWN
 
         if msg_type == MessageTypeIn.I_AM_ALIVE.name:
             msg_group = MessageType.BOX
             msg_command = MessageTypeIn.BOX_FOUND
+            sub_message = {}  # the whole box state: too large to pass on
 
         elif msg_type in [MessageTypeIn.MEDIA_STATE.name, MessageTypeIn.NOW_PLAYING.name]:
             self._state = State(message['message']['data']['currentPlaybackMedia'])

@@ -23,6 +23,8 @@
   list or series tags and wait for the reply (the cached lists can go stale).
   `FetchTvMessageHandler.send_series_tag_list()` sends the request.
 - Unknown message types are logged with their data.
+- Known message types without special handling (for example `RECORD_PROGRAM_FAILURE`) pass their data on
+  to subscribers instead of an empty message.
 
 ### Fixed
 - Guide programmes are read by field name from `__meta__.program_fields` instead of by position.

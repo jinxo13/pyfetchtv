@@ -32,9 +32,16 @@ class ProcessMessageTests(unittest.TestCase):
         result = self.process(envelope("PONG"))
         self.assertEqual((result.group, result.command), (MessageType.UNKNOWN, MessageTypeIn.PONG))
 
+    def test_data_of_other_known_types_is_passed_on(self):
+        result = self.process(envelope("RECORD_PROGRAM_FAILURE", {"programId": 5, "reason": "x"}))
+        self.assertEqual((result.command, result.message), (MessageTypeIn.RECORD_PROGRAM_FAILURE,
+                                                            {"programId": 5, "reason": "x"}))
+        self.assertEqual(self.process(envelope("PONG", ["not", "a", "dict"])).message, {})
+
     def test_i_am_alive(self):
-        result = self.process(envelope("I_AM_ALIVE"))
+        result = self.process(envelope("I_AM_ALIVE", fixtures.box_json()))
         self.assertEqual((result.group, result.command), (MessageType.BOX, MessageTypeIn.BOX_FOUND))
+        self.assertEqual(result.message, {})
 
     def test_media_state_and_now_playing(self):
         playing = {"currentPlaybackMedia": {"channelId": "11", "mediaTitle": "Movie", "playBackState": "PLAYING"}}
