@@ -1,3 +1,4 @@
+import threading
 import unittest
 from unittest.mock import MagicMock
 
@@ -31,9 +32,16 @@ class ProcessMessageTests(unittest.TestCase):
         result = self.process(envelope("PONG"))
         self.assertEqual((result.group, result.command), (MessageType.UNKNOWN, MessageTypeIn.PONG))
 
+    def test_data_of_other_known_types_is_passed_on(self):
+        result = self.process(envelope("RECORD_PROGRAM_FAILURE", {"programId": 5, "reason": "x"}))
+        self.assertEqual((result.command, result.message), (MessageTypeIn.RECORD_PROGRAM_FAILURE,
+                                                            {"programId": 5, "reason": "x"}))
+        self.assertEqual(self.process(envelope("PONG", ["not", "a", "dict"])).message, {})
+
     def test_i_am_alive(self):
-        result = self.process(envelope("I_AM_ALIVE"))
+        result = self.process(envelope("I_AM_ALIVE", fixtures.box_json()))
         self.assertEqual((result.group, result.command), (MessageType.BOX, MessageTypeIn.BOX_FOUND))
+        self.assertEqual(result.message, {})
 
     def test_media_state_and_now_playing(self):
         playing = {"currentPlaybackMedia": {"channelId": "11", "mediaTitle": "Movie", "playBackState": "PLAYING"}}
@@ -115,6 +123,200 @@ class ProcessMessageTests(unittest.TestCase):
         self.assertEqual(self.handler.fetchtv.get_program.call_args.args[0].id, "10")
         self.box.state.set_value("channelId", "unknown")
         self.assertIsNone(self.box.get_current_program())
+
+
+def tag_list(*series_ids, **names):
+    return envelope("SERIES_TAG_LIST", [series_json(sid, names.get(sid, "Series")) for sid in series_ids])
+
+
+class SeriesTagListTests(unittest.TestCase):
+    """The box confirms series changes with SERIES_TAG_LIST, the full list of series tags"""
+
+    def setUp(self):
+        self.box = FetchTvBox(MagicMock(), fixtures.box_json())  # starts with series S1
+
+    def events(self, message):
+        return [(e.group, e.command, e.message) for e in self.box.process_message_events(message)]
+
+    def series_ids(self):
+        return [s.series_link for s in self.box.recordings.series]
+
+    def test_added_and_cancelled_series_are_reported_then_the_list(self):
+        events = self.box.process_message_events(tag_list("S2", "S3"))
+        self.assertEqual([(e.group, e.command) for e in events],
+                         [(MessageType.SERIES, MessageTypeIn.SERIES_ADDED),
+                          (MessageType.SERIES, MessageTypeIn.SERIES_ADDED),
+                          (MessageType.SERIES, MessageTypeIn.SERIES_CANCELLED),
+                          (MessageType.SERIES, MessageTypeIn.SERIES_TAG_LIST)])
+        self.assertEqual([e.message["id"] for e in events[:3]], ["S2", "S3", "S1"])
+        self.assertEqual([s["id"] for s in events[-1].message], ["S2", "S3"])
+        self.assertTrue(all(e.terminal_id == fixtures.TERMINAL_ID for e in events))
+        self.assertEqual(self.series_ids(), ["S2", "S3"])
+
+    def test_process_message_returns_the_list(self):
+        result = self.box.process_message(tag_list("S1", "S2"))
+        self.assertEqual((result.group, result.command), (MessageType.SERIES, MessageTypeIn.SERIES_TAG_LIST))
+        self.assertEqual(self.series_ids(), ["S1", "S2"])
+
+    def test_unchanged_list_reports_only_the_list_and_updates_details(self):
+        events = self.events(tag_list("S1", S1="Renamed"))
+        self.assertEqual([e[1] for e in events], [MessageTypeIn.SERIES_TAG_LIST])
+        self.assertEqual(self.box.recordings.series[0].name, "Renamed")
+
+    def test_empty_list_cancels_every_series(self):
+        events = self.events(envelope("SERIES_TAG_LIST", []))
+        self.assertEqual([e[1] for e in events], [MessageTypeIn.SERIES_CANCELLED, MessageTypeIn.SERIES_TAG_LIST])
+        self.assertEqual(self.series_ids(), [])
+
+    def test_list_wrapped_in_an_object_is_accepted(self):
+        for key in ("seriesTagList", "seriesTags", "series"):
+            with self.subTest(key=key):
+                self.box.process_message(envelope("SERIES_TAG_LIST", {key: [series_json("S9")]}))
+                self.assertEqual(self.series_ids(), ["S9"])
+
+    def test_unrecognised_shape_is_logged_and_leaves_series_alone(self):
+        for data in ({"other": 1}, "text", None):
+            with self.subTest(data=data), self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+                events = self.events(envelope("SERIES_TAG_LIST", data))
+                self.assertEqual([(e[0], e[1]) for e in events], [(MessageType.UNKNOWN, MessageTypeIn.SERIES_TAG_LIST)])
+                self.assertEqual(self.series_ids(), ["S1"])
+
+    def test_tags_without_an_id_are_skipped(self):
+        with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+            self.box.process_message(envelope("SERIES_TAG_LIST", [series_json("S1"), {"name": "x"}, "junk"]))
+        self.assertEqual(self.series_ids(), ["S1"])
+
+    def test_series_list_object_stays_the_same(self):
+        series = self.box.recordings.series
+        self.box.process_message(tag_list("S2"))
+        self.assertIs(self.box.recordings.series, series)
+        self.assertEqual([s.series_link for s in series], ["S2"])
+
+    def test_series_set_then_list_reports_the_addition_once(self):
+        set_s2 = update({"eventName": "SERIES_TAG_SET", "seriesTag": series_json("S2")})
+        self.box.process_message(set_s2)
+        self.box.process_message(set_s2)  # repeated: not a duplicate
+        self.assertEqual(self.series_ids(), ["S1", "S2"])
+        events = self.events(tag_list("S1", "S2"))
+        self.assertEqual([e[1] for e in events], [MessageTypeIn.SERIES_TAG_LIST])
+
+    def test_other_messages_produce_one_event(self):
+        events = self.box.process_message_events(envelope("PAUSED"))
+        self.assertEqual([e.command for e in events], [MessageTypeIn.PAUSED])
+
+
+def tag_event(event, series_id, name="Series"):
+    return {"eventName": event, "sequenceIndex": 1, "status": "sent", "updateAttempts": 0, "updateTime": 1,
+            "seriesTag": series_json(series_id, name)}
+
+
+def rec_event(event, rec_id, **extra):
+    return {"eventName": event, "sequenceIndex": 1, "status": "sent", "updateAttempts": 0, "updateTime": 1,
+            "recording": recording_json(rec_id, **extra)}
+
+
+class RecordingsUpdateBatchTests(unittest.TestCase):
+    """RECORDINGS_UPDATE batches shaped like those the box sent when a series was tagged and cancelled"""
+
+    def setUp(self):
+        self.box = FetchTvBox(MagicMock(), fixtures.box_json())  # series S1, future recording 3
+
+    def commands(self, message):
+        return [e.command for e in self.box.process_message_events(message)]
+
+    def series_ids(self):
+        return [s.series_link for s in self.box.recordings.series]
+
+    def test_series_set_in_the_middle_of_a_batch(self):
+        # Previously a KeyError: the first update was not SERIES_TAG_SET, and the last had no recording
+        batch = update(tag_event("SERIES_TAG_MODIFIED", "S1", "Renamed"), tag_event("SERIES_TAG_SET", "S2"),
+                       tag_event("SERIES_TAG_MODIFIED", "S2"), tag_event("SERIES_TAGS_RESCHEDULED", "S2"))
+        events = self.box.process_message_events(batch)
+        self.assertEqual([e.command for e in events],
+                         [MessageTypeIn.RECORDINGS_UPDATE, MessageTypeIn.SERIES_ADDED,
+                          MessageTypeIn.RECORDINGS_UPDATE, MessageTypeIn.RECORDINGS_UPDATE])
+        self.assertTrue(all(e.group == MessageType.SERIES for e in events))
+        self.assertEqual(events[1].message["id"], "S2")
+        self.assertEqual(self.series_ids(), ["S1", "S2"])
+        self.assertEqual(self.box.recordings.series[0].name, "Renamed")
+
+    def test_modified_unknown_series_is_not_added(self):
+        self.commands(update(tag_event("SERIES_TAG_MODIFIED", "S9")))
+        self.assertEqual(self.series_ids(), ["S1"])
+
+    def test_booking_batch_keeps_the_latest_recording(self):
+        batch = update(rec_event("RECORD_PROGRAM_SUCCESS", 10, name="Old"),
+                       rec_event("RECORDING_START_END_ADJUSTED", 10, name="Adjusted"),
+                       rec_event("RECORDING_LAG_TIME_MODIFIED", 10, name="Latest"))
+        self.assertEqual(self.commands(batch), [MessageTypeIn.RECORD_PROGRAM_SUCCESS,
+                                                MessageTypeIn.RECORDINGS_UPDATE, MessageTypeIn.RECORDINGS_UPDATE])
+        self.assertEqual(self.box.recordings.future[10].name, "Latest")
+        self.assertEqual(self.box.recordings.items[10].name, "Latest")
+
+    def test_adjustment_of_a_past_recording_does_not_add_it_to_future(self):
+        self.commands(update(rec_event("RECORDING_START_END_ADJUSTED", 1)))
+        self.assertNotIn(1, self.box.recordings.future)
+
+    def test_cancel_episode_and_series_in_one_batch(self):
+        # Previously a KeyError: the last update was a series tag, and the episode stayed in future
+        self.commands(update(rec_event("RECORD_PROGRAM_SUCCESS", 10)))
+        batch = update(dict(rec_event("RECORD_PROGRAM_CANCEL", 10), silentNotification=True),
+                       tag_event("SERIES_TAG_CANCELLED", "S1"))
+        events = self.box.process_message_events(batch)
+        self.assertEqual([(e.group, e.command) for e in events],
+                         [(MessageType.RECORDING, MessageTypeIn.RECORD_PROGRAM_CANCEL),
+                          (MessageType.SERIES, MessageTypeIn.SERIES_CANCELLED)])
+        self.assertNotIn(10, self.box.recordings.future)
+        self.assertEqual(self.series_ids(), [])
+
+    def test_process_message_returns_the_last_event(self):
+        batch = update(rec_event("RECORD_PROGRAM_CANCEL", 3), tag_event("SERIES_TAG_CANCELLED", "S1"))
+        self.assertEqual(self.box.process_message(batch).command, MessageTypeIn.SERIES_CANCELLED)
+
+    def test_update_without_series_or_recording_is_skipped(self):
+        with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+            events = self.box.process_message_events(update({"eventName": "SOMETHING"}))
+        self.assertEqual([(e.group, e.command) for e in events],
+                         [(MessageType.UNKNOWN, MessageTypeIn.RECORDINGS_UPDATE)])
+        with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+            events = self.box.process_message_events(update({"eventName": "X"}, rec_event("RECORD_PROGRAM_START", 3)))
+        self.assertEqual([e.command for e in events], [MessageTypeIn.RECORD_PROGRAM_START])
+
+    def test_active_recordings_are_set_once_per_batch(self):
+        self.commands(update(tag_event("SERIES_TAG_MODIFIED", "S1"), active=[3]))
+        self.assertEqual(self.box.recordings.active, [3])
+
+
+class RefreshTests(unittest.TestCase):
+    """refresh_future_recordings/refresh_series send a request and wait for the box's reply"""
+
+    def setUp(self):
+        self.handler = MagicMock()
+        self.box = FetchTvBox(self.handler, fixtures.box_json())
+
+    def reply_later(self, message):
+        def send(_terminal_id):
+            threading.Timer(0.05, self.box.process_message_events, args=(message,)).start()
+        return send
+
+    def test_refresh_future_recordings_waits_for_the_list(self):
+        self.handler.send_future_recordings.side_effect = self.reply_later(
+            envelope("FUTURE_RECORDINGS_LIST", [recording_json(42)]))
+        self.assertTrue(self.box.refresh_future_recordings(timeout=5))
+        self.handler.send_future_recordings.assert_called_once_with(fixtures.TERMINAL_ID)
+        self.assertEqual(list(self.box.recordings.future), [42])
+
+    def test_refresh_series_waits_for_the_list(self):
+        self.handler.send_series_tag_list.side_effect = self.reply_later(tag_list("S7"))
+        self.assertTrue(self.box.refresh_series(timeout=5))
+        self.assertEqual([s.series_link for s in self.box.recordings.series], ["S7"])
+
+    def test_refresh_times_out_without_a_reply(self):
+        self.assertFalse(self.box.refresh_future_recordings(timeout=0.05))
+
+    def test_an_earlier_list_does_not_count_as_the_reply(self):
+        self.box.process_message_events(envelope("FUTURE_RECORDINGS_LIST", []))
+        self.assertFalse(self.box.refresh_future_recordings(timeout=0.05))
 
 
 class CommandTests(unittest.TestCase):

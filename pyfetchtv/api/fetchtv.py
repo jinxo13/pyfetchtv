@@ -27,6 +27,7 @@ STANDARD_HEADERS = {
 logger = logging.getLogger(__name__)
 
 EPG_REFRESH_SEC = 60 * 60
+FIND_MIN_MATCH = 0.2
 
 
 class FetchTV(FetchTvInterface):
@@ -36,7 +37,8 @@ class FetchTV(FetchTvInterface):
         thread.start()
 
     def __publish_runnable(self, msg: SubscriberMessage):
-        for callback in list(self.__subscribers.values()):
+        callbacks = tuple(self.__subscribers.values())  # snapshot: subscribers may change while publishing
+        for callback in callbacks:
             try:
                 callback(msg)
             except Exception:
@@ -128,7 +130,7 @@ class FetchTV(FetchTvInterface):
                 for program in v:
                     if program[pos_end] < for_date or program[pos_start] > to_date:
                         continue
-                    result[k].append(Program(program, synopses))
+                    result[k].append(Program(program, synopses, program_fields))
             return result
 
     @property
@@ -152,7 +154,7 @@ class FetchTV(FetchTvInterface):
             pos_end = program_fields.index('end')
             programs = [program for program in epg if program[pos_start] <= for_time_msec <= program[pos_end]]
             if len(programs) > 0:
-                return Program(programs[0], epg_data['synopses'])
+                return Program(programs[0], epg_data['synopses'], program_fields)
             return None
 
     def find_program(self, name: str):
@@ -161,22 +163,28 @@ class FetchTV(FetchTvInterface):
         if 'channels' not in epg_data:
             return []
         program_fields = epg_data['__meta__']['program_fields']
-        results = {}
         synopses = epg_data['synopses']
-        for k, v in epg_data['channels'].items():
-            for program in v:
-                match1 = algorithims.trigram(program[program_fields.index('title')], name)
-                match2 = algorithims.trigram(program[program_fields.index('episode_title')], name)
-                if match1 > 0.2 or match2 > 0.2:
-                    program = Program(program, synopses)
-                    if hash(program) in results.keys():
-                        results[hash(program)]['epg_channels'].append(k)
-                        results[hash(program)]['program_ids'].append(program.program_id)
-                    else:
-                        results[hash(program)] = {'match': match1 if match1 > match2 else match2, 'program': program, 'program_ids': [program.program_id], 'epg_channels': [k]}
-        results = [val for val in results.values()]
-        results.sort(reverse=True, key=lambda x: x['match'])
-        return results
+        results = {}
+        for epg_channel, rows in epg_data['channels'].items():
+            for row in rows:
+                program = Program(row, synopses, program_fields)
+                match = self.__match_score(program, name)
+                if match > FIND_MIN_MATCH:
+                    self.__add_match(results, epg_channel, program, match)
+        return sorted(results.values(), reverse=True, key=lambda x: x['match'])
+
+    @staticmethod
+    def __match_score(program: Program, name: str) -> float:
+        return max(algorithims.trigram(program.title or '', name),
+                   algorithims.trigram(program.episode_title or '', name))
+
+    @staticmethod
+    def __add_match(results: dict, epg_channel: str, program: Program, match: float):
+        """Group matches of the same programme (title and episode) across channels"""
+        found = results.setdefault(hash(program), {'match': match, 'program': program,
+                                                   'program_ids': [], 'epg_channels': []})
+        found['epg_channels'].append(epg_channel)
+        found['program_ids'].append(program.program_id)
 
     @property
     def is_connected(self) -> bool:

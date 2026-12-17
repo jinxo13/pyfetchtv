@@ -98,8 +98,11 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
     def send_future_recordings(self, terminal_id: str):
         self._call_send_message(terminal_id, MessageTypeOut.FUTURE_RECORDINGS_LIST, requires_settopbox=True)
 
+    def send_series_tag_list(self, terminal_id: str):
+        self._call_send_message(terminal_id, MessageTypeOut.SERIES_TAG_LIST, requires_settopbox=True)
+
     def send_delete_recordings(self, terminal_id: str, recording_ids: List[int]):
-        recording_ids = [rid for rid in recording_ids]
+        recording_ids = list(recording_ids)
         self._call_send_message(terminal_id,
                                 MessageTypeOut.PENDING_DELETE_RECORDINGS_BY_ID,
                                 requires_settopbox=True,
@@ -144,12 +147,12 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
             self.send_is_alive(terminal_id)
         if not box:
             return
-        msg = box.process_message(message)
-        with self.__lock:
-            if len(self.__messages) > 10:
-                self.__messages.pop(0)
-            self.__messages.append(msg)
-        self.__fetchtv.publish_to_subscribers(msg)
+        for msg in box.process_message_events(message):
+            with self.__lock:
+                if len(self.__messages) > 10:
+                    self.__messages.pop(0)
+                self.__messages.append(msg)
+            self.__fetchtv.publish_to_subscribers(msg)
 
     def record_program(self, terminal_id: str, params: RecordProgramParameters):
         self._call_send_message(terminal_id, MessageTypeOut.RECORD_PROGRAM, requires_settopbox=True, values={

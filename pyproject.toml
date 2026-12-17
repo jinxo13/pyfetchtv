@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "FetchTV library"
 readme = "README.md"
 requires-python = ">=3.12"
+license = {text = "MIT"}
 authors = [{name = "Hamish McNeish"}]
 dependencies = [
     "requests>=2.32,<3",
