@@ -1,0 +1,156 @@
+import json
+import unittest
+from unittest.mock import MagicMock
+
+from pyfetchtv.api.const.remote_keys import RemoteKey
+from pyfetchtv.api.fetchtv_box_interface import RecordProgramParameters, RecordSeriesParameters
+from pyfetchtv.api.fetchtv_messages import FetchTvMessageHandler
+from pyfetchtv.tests import fixtures
+from pyfetchtv.tests.fixtures import envelope
+
+TID = fixtures.TERMINAL_ID
+
+
+class SendTests(unittest.TestCase):
+    def setUp(self):
+        self.handler = FetchTvMessageHandler("test", MagicMock())
+        self.sent = []
+        self.handler.send_message = self.sent.append
+
+    def last(self):
+        return self.sent[-1]["message"]
+
+    def test_message_envelope(self):
+        self.handler.send_ping(TID)
+        msg = self.sent[0]
+        self.assertEqual(msg["to"], TID)
+        self.assertEqual(msg["message"]["type"], "PING")
+        self.assertTrue(msg["message"]["onlyPairedSetTopBox"])
+        self.assertTrue(msg["message"]["data"]["messageId"].startswith(TID + "_"))
+
+    def test_message_ids_are_unique_even_within_a_millisecond(self):
+        for _ in range(50):
+            self.handler.send_ping(TID)
+        ids = {m["message"]["data"]["messageId"] for m in self.sent}
+        self.assertEqual(len(ids), 50)
+
+    def test_simple_messages(self):
+        for call, expected in ((self.handler.send_is_alive, "ARE_YOU_ALIVE"),
+                               (self.handler.send_media_state, "MEDIA_STATE"),
+                               (self.handler.send_future_recordings, "FUTURE_RECORDINGS_LIST")):
+            call(TID)
+            self.assertEqual(self.last()["type"], expected)
+
+    def test_remote_key(self):
+        self.handler.send_remote_key(TID, RemoteKey.Record)
+        self.assertEqual(self.last()["keyName"], str(RemoteKey.Record.value))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_stop_key_also_requests_the_media_state(self):
+        self.handler.send_remote_key(TID, RemoteKey.Stop)
+        self.assertEqual([m["message"]["type"] for m in self.sent], ["KEYEVENT", "MEDIA_STATE"])
+
+    def test_keycode(self):
+        self.handler.send_keycode(TID, "a")
+        self.assertEqual(self.last()["keyCode"], 97)
+        with self.assertRaises(ValueError):
+            self.handler.send_keycode(TID, "")
+
+    def test_play_channel_and_delete(self):
+        self.handler.play_channel(TID, "10")
+        self.assertEqual(self.last()["channelId"], 10)
+        self.handler.send_delete_recordings(TID, [1, 2])
+        self.assertEqual(self.last()["recordingIds"], [1, 2])
+        self.assertEqual(self.last()["data"]["recordingIds"], [1, 2])
+        self.assertIn("messageId", self.last()["data"])
+
+    def test_recording_requests(self):
+        params = RecordProgramParameters("10", "e1", "p1", lead_time_min=1, lag_time_min=2, protect_item=True)
+        self.handler.record_program(TID, params)
+        self.assertEqual((self.last()["programId"], self.last()["epgProgramId"], self.last()["protected"]),
+                         ("p1", "e1", True))
+        self.handler.cancel_recording(TID, "p1")
+        self.assertEqual((self.last()["type"], self.last()["programId"]), ("RECORD_PROGRAM_CANCEL", "p1"))
+        self.handler.cancel_series(TID, "p1", "S1")
+        self.assertEqual((self.last()["type"], self.last()["seriesLinkId"]), ("DISABLE_SERIES_TAG", "S1"))
+        self.handler.record_series(TID, RecordSeriesParameters("S1", "10", "e1", "p1", num_episodes_to_keep=3))
+        self.assertEqual((self.last()["type"], self.last()["seriesLink"], self.last()["episodesToKeep"]),
+                         ("ENABLE_SERIES_TAG", "S1", 3))
+
+    def test_keep_alive_pings_every_terminal(self):
+        fetchtv = MagicMock()
+        fetchtv.account.terminals = {"a": 1, "b": 2}
+        handler = FetchTvMessageHandler("test", fetchtv)
+        handler.send_message = self.sent.append
+        handler.keep_alive()
+        self.assertEqual([m["to"] for m in self.sent], ["a", "b"])
+        fetchtv.account = None
+        handler.keep_alive()
+        self.assertEqual(len(self.sent), 2)
+
+    def test_callbacks_only_log(self):
+        self.handler.on_open()
+        self.handler.on_error("boom")
+
+
+class ReceiveTests(unittest.TestCase):
+    def setUp(self):
+        self.fetchtv = MagicMock()
+        self.box = MagicMock()
+        self.fetchtv.get_box.return_value = self.box
+        self.handler = FetchTvMessageHandler("test", self.fetchtv)
+        self.handler.send_message = MagicMock()
+
+    def receive(self, message):
+        self.handler.on_message(message if isinstance(message, str) else json.dumps(message))
+
+    def test_message_is_processed_recorded_and_published(self):
+        self.receive(envelope("PAUSED"))
+        self.box.process_message.assert_called_once()
+        self.fetchtv.publish_to_subscribers.assert_called_once_with(self.box.process_message.return_value)
+        self.assertEqual(self.handler.messages, [self.box.process_message.return_value])
+        self.assertIsNotNone(self.handler.last_received)
+
+    def test_only_the_latest_eleven_messages_are_kept(self):
+        for i in range(15):
+            self.box.process_message.return_value = i
+            self.receive(envelope("PAUSED"))
+        self.assertEqual(self.handler.messages, list(range(4, 15)))
+
+    def test_messages_returns_a_copy(self):
+        self.receive(envelope("PAUSED"))
+        self.handler.messages.clear()
+        self.assertEqual(len(self.handler.messages), 1)
+
+    def test_i_am_alive_registers_the_box(self):
+        data = {"sysInfo": {}}
+        self.receive(envelope("I_AM_ALIVE", data))
+        self.fetchtv.set_box.assert_called_once_with(TID, data)
+
+    def test_pong_from_an_unknown_box_asks_if_it_is_alive(self):
+        self.fetchtv.get_box.return_value = None
+        self.receive(envelope("PONG"))
+        self.assertEqual(self.handler.send_message.call_args.args[0]["message"]["type"], "ARE_YOU_ALIVE")
+        self.fetchtv.publish_to_subscribers.assert_not_called()
+
+    def test_message_from_an_unknown_box_is_ignored(self):
+        self.fetchtv.get_box.return_value = None
+        self.receive(envelope("PAUSED"))
+        self.handler.send_message.assert_not_called()
+        self.fetchtv.publish_to_subscribers.assert_not_called()
+
+    def test_messages_without_a_type(self):
+        with self.assertLogs("pyfetchtv.api.fetchtv_messages", "WARNING") as logs:
+            self.receive({"sender": TID, "message": {"frag": "SOMETHING"}})
+        self.assertIn("unknown message", logs.output[0])
+        with self.assertNoLogs("pyfetchtv.api.fetchtv_messages", "WARNING"):
+            self.receive({"message": {"frag": "SUBSCRIPTIONS_INITIALISED"}})
+        self.fetchtv.publish_to_subscribers.assert_not_called()
+
+    def test_malformed_messages_do_not_raise(self):
+        # Previously: json errors, a missing 'frag' or a missing sender raised KeyError/ValueError
+        with self.assertLogs("pyfetchtv.api.fetchtv_messages", "WARNING"):
+            for bad in ("not json", "[]", "{}", json.dumps({"message": {}}),
+                        json.dumps({"message": {"type": "PAUSED"}})):
+                self.receive(bad)
+        self.fetchtv.publish_to_subscribers.assert_not_called()

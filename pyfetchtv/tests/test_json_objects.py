@@ -1,0 +1,173 @@
+import unittest
+
+from pyfetchtv.api.const.channel_type import ChannelType
+from pyfetchtv.api.helpers import json_utils
+from pyfetchtv.api.json_objects.account import Account
+from pyfetchtv.api.json_objects.channel import Channel
+from pyfetchtv.api.json_objects.epg import Program
+from pyfetchtv.api.json_objects.epg_channel import EpgChannel
+from pyfetchtv.api.json_objects.epg_region import EpgRegion
+from pyfetchtv.api.json_objects.json_object import JsonObject
+from pyfetchtv.api.json_objects.recording import Recording, Recordings
+from pyfetchtv.api.json_objects.series import Series
+from pyfetchtv.api.json_objects.set_top_box import SetTopBox, State, PlayState
+from pyfetchtv.tests import fixtures
+
+
+class JsonUtilsTests(unittest.TestCase):
+    def test_values_and_paths(self):
+        data = {"a": 1, "b": {"c": 2}}
+        self.assertEqual(json_utils.json_get_value(data, "a"), 1)
+        self.assertEqual(json_utils.json_get_value(data, "x", "dflt"), "dflt")
+        self.assertTrue(json_utils.json_has_value(data, "a"))
+        self.assertFalse(json_utils.json_has_value(data, "x"))
+        self.assertEqual(json_utils.json_get_path_value(data, "$.b.c"), 2)
+        self.assertEqual(json_utils.json_get_path_value(data, "$.b.zzz", 9), 9)
+
+    def test_path_is_parsed_once(self):
+        json_utils._parse.cache_clear()
+        for _ in range(3):
+            json_utils.json_get_path_value({"a": 1}, "$.a")
+        self.assertEqual(json_utils._parse.cache_info().misses, 1)
+
+
+class SetTopBoxTests(unittest.TestCase):
+    def setUp(self):
+        self.box = SetTopBox(fixtures.box_json())
+
+    def test_properties(self):
+        self.assertEqual(self.box.terminal_id, fixtures.TERMINAL_ID)
+        self.assertEqual(self.box.label, "Lounge")
+        self.assertEqual(self.box.ip_address, "192.0.2.10")
+        self.assertEqual(self.box.dlna_url, fixtures.DLNA_URL)
+        self.assertEqual(self.box.hardware.name, "Gen4")
+        self.assertEqual(self.box.hardware.tuners_available, 3)
+        self.assertEqual(self.box.hardware.max_recordings, 4)
+        self.assertEqual(self.box.storage.free_space, 100)
+        self.assertEqual(self.box.storage.recordings_space, 200)
+        self.assertEqual(set(self.box.dvb_channels), {"10", "11"})
+
+    def test_a_box_with_almost_no_data_can_be_created(self):
+        box = SetTopBox({})
+        self.assertEqual(box.terminal_id, "")
+        self.assertEqual(box.dvb_channels, {})
+        self.assertEqual(box.recordings.items, {})
+        self.assertEqual(box.recordings.active, [])
+        self.assertEqual(box.hardware.name, None)
+
+    def test_full_dict_expands_nested_objects(self):
+        result = self.box.to_dict(full=True)
+        self.assertEqual(set(result["dvb_channels"]), {"10", "11"})
+        self.assertEqual(result["dvb_channels"]["10"]["name"], "ABC HD")
+        recordings = self.box.recordings.to_dict(full=True)
+        self.assertEqual(recordings["series"][0]["id"], "S1")
+        self.assertEqual(set(recordings["items"]), {1, 2})
+
+    def test_plain_lists_and_dicts_are_left_alone(self):
+        class Plain(JsonObject):
+            @property
+            def numbers(self):
+                return [1, 2]
+
+            @property
+            def mapping(self):
+                return {"a": 1}
+
+        self.assertEqual(Plain({}).to_dict(), {"numbers": [1, 2], "mapping": {"a": 1}})
+
+    def test_missing_fields_use_defaults(self):
+        self.assertEqual(Series({}).name, "")
+        self.assertEqual(Recording(self.box, {}).size, 0)
+
+    def test_to_dict_only_has_plain_values(self):
+        result = self.box.to_dict()
+        self.assertEqual(result["label"], "Lounge")
+        self.assertEqual(result["dvb_channels"], 2)  # collections of objects are summarised as a count
+        self.assertEqual(result["recordings"]["items"], 2)
+        full = self.box.recordings.to_dict(full=True)
+        self.assertEqual(len(full["series"]), 1)
+        self.assertEqual(self.box.recordings.to_dict()["series"], 1)  # summarised to a count
+
+    def test_state(self):
+        self.assertEqual(self.box.state.play_state, PlayState.LIVE)
+        self.box.state.set_value("playBackState", "UNPAUSED")
+        self.assertEqual(self.box.state.play_state, PlayState.PLAYING)
+        self.assertEqual(State({"playBackState": "PAUSED"}).play_state, PlayState.PAUSED)
+        self.assertEqual(self.box.state.to_dict()["play_state"], "PLAYING")
+
+
+class RecordingTests(unittest.TestCase):
+    def setUp(self):
+        self.box = SetTopBox(fixtures.box_json())
+
+    def test_recordings(self):
+        recordings = self.box.recordings
+        self.assertEqual(set(recordings.items), {1, 2})
+        self.assertEqual(set(recordings.future), {3})
+        self.assertEqual(recordings.series[0].series_link, "S1")
+        self.assertEqual(recordings.active, [])
+        recordings.set_active([1])
+        self.assertEqual(recordings.active, [1])
+
+    def test_dlna_url_and_delete(self):
+        recording = self.box.recordings.items[1]
+        self.assertEqual(recording.dlna_url, fixtures.DLNA_URL + "7")
+        self.assertEqual(recording.terminal_id, fixtures.TERMINAL_ID)
+        self.assertEqual(self.box.recordings.pending_delete, [])
+        recording.delete()
+        self.assertEqual(self.box.recordings.pending_delete, [recording])
+
+    def test_recordings_without_optional_lists(self):
+        recordings = Recordings(self.box, {"activeRecordings": [1]})
+        self.assertEqual(recordings.items, {})
+        self.assertEqual(recordings.series, [])
+
+
+class ChannelAndAccountTests(unittest.TestCase):
+    def test_channel_types(self):
+        self.assertEqual(Channel(fixtures.channel_json()).channel_type, ChannelType.Television)
+        audio = Channel(fixtures.channel_json(isAudio=True, isVideo=False))
+        self.assertEqual(audio.channel_type, ChannelType.Radio)
+        self.assertEqual(Channel({}).channel_type, ChannelType.Unknown)
+
+    def test_high_definition_is_inferred_from_name(self):
+        self.assertTrue(Channel(fixtures.channel_json(name="ABC HD")).high_definition)
+        self.assertFalse(Channel(fixtures.channel_json(name="ABC")).high_definition)
+
+    def test_account_terminals(self):
+        account = Account({"terminals": [{"id": "t1", "friendly_name": "Lounge", "pvr": True}]})
+        self.assertEqual(account.terminals["t1"].friendly_name, "Lounge")
+        self.assertTrue(account.terminals["t1"].has_pvr)
+
+
+class EpgObjectTests(unittest.TestCase):
+    def test_program(self):
+        program = Program(fixtures.program_row(), {"1": "A synopsis"})
+        self.assertEqual(program.title, "News")
+        self.assertEqual((program.start, program.end), (1000, 2000))
+        self.assertEqual(program.synopsis, "A synopsis")
+        self.assertEqual(program.program_id, "p1")
+        self.assertEqual(program.epg_program_id, "EP1")
+        self.assertEqual(program.series_id, "SID")
+        self.assertEqual(program.series_link, "SL")
+        self.assertEqual(program.episode_title, "Ep")
+        self.assertEqual((program.series_no, program.episode_no), ("1", "2"))
+        self.assertEqual((program.rating, program.warnings, program.flags, program.genre), ("PG", "", 0, "News"))
+
+    def test_program_equality_ignores_time(self):
+        a = Program(fixtures.program_row("p1", start=1), {})
+        b = Program(fixtures.program_row("p2", start=9), {})
+        self.assertEqual(a, b)
+        self.assertEqual(len({a, b}), 1)
+        self.assertNotEqual(a, Program(fixtures.program_row(title="Other"), {}))
+        self.assertNotEqual(a, "News")
+        self.assertEqual(a.synopsis, "")  # unknown synopsis id
+
+    def test_epg_channel_and_region(self):
+        channel = EpgChannel(fixtures.EPG_CHANNELS_JSON["channels"]["500"])
+        self.assertEqual((channel.id, channel.name, channel.regions, channel.type), (500, "ABC HD", [1], "tv"))
+        self.assertTrue(channel.high_definition)
+        self.assertTrue(channel.image_url.endswith("a.png"))
+        self.assertEqual(EpgChannel({"flags": 4}).type, "radio")
+        region = EpgRegion(["QLD", "Brisbane"], "1")
+        self.assertEqual((region.id, region.state, region.location), ("1", "QLD", "Brisbane"))

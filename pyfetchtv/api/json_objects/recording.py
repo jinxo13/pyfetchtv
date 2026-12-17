@@ -114,7 +114,7 @@ class Recordings(JsonObject):
         self.__box = box
         self.__series = [Series(item) for item in self._get_json_value(json, 'seriesTagList', [])]
         self.__future = {}
-        self.__active = json['activeRecordings']
+        self.__active = self._get_json_value(json, 'activeRecordings', [])
         self.set_future(json, 'currentFutureRecordings')
         self.__items = {itm['id']: Recording(self.__box, itm) for itm in self._get_json_value(json, 'recordings', [])}
 

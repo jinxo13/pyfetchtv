@@ -1,7 +1,7 @@
+import itertools
 import json
 import logging
 import threading
-import time
 from datetime import datetime
 from typing import List
 
@@ -27,10 +27,12 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         self.__last_receive_time = None
         self.__messages = []  # type: List[SubscriberMessage]
         self.__lock = threading.Lock()
+        self.__sequence = itertools.count(1)
 
     @property
     def messages(self) -> List[SubscriberMessage]:
-        return self.__messages
+        with self.__lock:
+            return list(self.__messages)
 
     @property
     def last_received(self) -> datetime:
@@ -52,8 +54,7 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
     def send_ping(self, terminal_id: str):
         self._call_send_message(terminal_id, MessageTypeOut.PING, only_paired_settopbox=True)
 
-    @staticmethod
-    def __create_msg(to: str, msg_type: MessageTypeOut, is_queueable=False, requires_settopbox=False,
+    def __create_msg(self, to: str, msg_type: MessageTypeOut, is_queueable=False, requires_settopbox=False,
                      only_paired_settopbox=False, values=None):
         result = {
             "to": to,
@@ -68,7 +69,7 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         }
         if values:
             result['message'].update(values)
-        result['message']['data']['messageId'] = f"{to}_{str(round(time.time() * 1000))}"
+        result['message']['data']['messageId'] = f"{to}_{int(datetime.now().timestamp() * 1000)}_{next(self.__sequence)}"
         return result
 
     def send_is_alive(self, terminal_id):
@@ -82,6 +83,8 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
             self.send_media_state(terminal_id)
 
     def send_keycode(self, terminal_id: str, key: str):
+        if not key:
+            raise ValueError('key must be a character')
         self._call_send_message(terminal_id, MessageTypeOut.KEYCODE, requires_settopbox=True,
                                 values={"keyCode": ord(key[0])})
 
@@ -118,13 +121,21 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
 
     def on_message(self, message):
         self.__last_receive_time = datetime.now()
-        message = json.loads(message)
-        if 'type' not in message['message']:
-            if message['message']['frag'] not in ['SUBSCRIPTIONS_INITIALISED']:
-                logger.warning(f"{self.name} --> Received unknown message:\n{message['message']}")
+        try:
+            message = json.loads(message)
+            content = message['message']
+        except (ValueError, KeyError, TypeError):
+            logger.warning(f"{self.name} --> Ignoring malformed message: {str(message)[:200]}")
             return
-        msg_type = message['message']['type']
-        terminal_id = message['sender']
+        if 'type' not in content:
+            if content.get('frag') not in ['SUBSCRIPTIONS_INITIALISED']:
+                logger.warning(f"{self.name} --> Received unknown message:\n{content}")
+            return
+        msg_type = content['type']
+        terminal_id = message.get('sender')
+        if not terminal_id:
+            logger.warning(f"{self.name} --> Ignoring {msg_type} message without a sender")
+            return
         logger.info(f"{self.name} --> Received {msg_type} from {terminal_id}.")
         if msg_type == 'I_AM_ALIVE':
             self.__fetchtv.set_box(terminal_id, message['message']['data'])

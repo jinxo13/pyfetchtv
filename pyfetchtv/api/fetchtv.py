@@ -1,5 +1,4 @@
 import threading
-import time
 from datetime import datetime, timedelta
 from fuzzy_match import algorithims
 
@@ -17,7 +16,6 @@ from pyfetchtv.api.json_objects.channel import Channel
 from pyfetchtv.api.json_objects.epg import Program
 from pyfetchtv.api.json_objects.epg_channel import EpgChannel
 from pyfetchtv.api.json_objects.epg_region import EpgRegion
-from pyfetchtv.api.json_objects.set_top_box import SetTopBox
 
 STANDARD_HEADERS = {
     "Accept": "application/json",
@@ -28,18 +26,20 @@ STANDARD_HEADERS = {
 
 logger = logging.getLogger(__name__)
 
+EPG_REFRESH_SEC = 60 * 60
+
 
 class FetchTV(FetchTvInterface):
 
     def publish_to_subscribers(self, msg: SubscriberMessage):
-        thread = threading.Thread(target=self.__publish_runnable, args=(msg,))
+        thread = threading.Thread(target=self.__publish_runnable, args=(msg,), daemon=True)
         thread.start()
 
     def __publish_runnable(self, msg: SubscriberMessage):
-        for callback in self.__subscribers.values():
+        for callback in list(self.__subscribers.values()):
             try:
                 callback(msg)
-            except:
+            except Exception:
                 logger.error('Callback to subscriber failed', exc_info=True)
 
     def add_subscriber(self, subscriber_id: str, callback: Callable[[SubscriberMessage], None]):
@@ -51,7 +51,8 @@ class FetchTV(FetchTvInterface):
 
     @property
     def epg(self) -> dict:
-        return self.__epg
+        with self.__epg_lock:
+            return self.__epg
 
     @property
     def messages(self):
@@ -66,29 +67,35 @@ class FetchTV(FetchTvInterface):
     def __update_epg_periodic(self):
         while self.__connected:
             self.__update_epg()
-            for _ in range(60 * 60):  # wait for an hour
-                if not self.__connected:
-                    break
-                time.sleep(1)
+            if self.__stop.wait(EPG_REFRESH_SEC):  # wait for an hour, or until closed
+                break
+
+    def __update_epg_async(self):
+        # Never block the websocket thread with HTTP requests
+        threading.Thread(target=self.__update_epg, daemon=True).start()
 
     def __update_epg(self):
+        try:
+            self.__load_epg()
+        except Exception:
+            logger.error('FetchTV --> EPG update failed', exc_info=True)
+
+    def __load_epg(self):
         if not self.__epg_channels:
             response = self.__request('get epg channels', URL_EPG_CHANNELS, {})
             if not response:
                 return
-            self.__epg_channels = {k: EpgChannel(v) for k, v in response['channels'].items()}
-            self.__epg_regions = {k: EpgRegion(v, k) for k, v in response['region_details'].items()}
+            self.__epg_channels = {k: EpgChannel(v) for k, v in response.get('channels', {}).items()}
+            self.__epg_regions = {k: EpgRegion(v, k) for k, v in response.get('region_details', {}).items()}
 
         with self.__epg_lock:
-            channel_ids = []
-
-            if len(self.get_boxes()) == 0:
+            boxes = list(self.get_boxes().values())
+            if not boxes:
                 return
-
-            for box in self.get_boxes().values():
+            channel_ids = set()
+            for box in boxes:
                 # Get EPG Ids for local channels
-                channel_ids.extend([str(v.epg_id) for v in box.dvb_channels.values()])
-            channel_ids = set(channel_ids)
+                channel_ids.update(str(v.epg_id) for v in box.dvb_channels.values())
             for_date = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
             params = {
                 "channel_ids": ','.join(channel_ids),
@@ -108,9 +115,9 @@ class FetchTV(FetchTvInterface):
         to_date = for_date + timedelta(days=2)
         for_date = int(for_date.timestamp() * 1000)
         to_date = int(to_date.timestamp() * 1000)
-        if 'channels' not in self.__epg:
-            return result
         with self.__epg_lock:
+            if 'channels' not in self.__epg:
+                return result
             channels = self.__epg['channels']
             synopses = self.__epg['synopses']
             program_fields = self.__epg['__meta__']['program_fields']
@@ -133,23 +140,30 @@ class FetchTV(FetchTvInterface):
         return self.__epg_regions
 
     def get_program(self, channel: Channel, for_time_msec: int) -> Optional[Program]:
-        if str(channel.epg_id) not in self.epg['channels']:
-            logger.error(f"Unable to find expected epg_channel [{channel.epg_id}] in {len(self.epg['channels'])} epg channels.")
+        with self.__epg_lock:
+            epg_data = self.__epg
+            channels = epg_data.get('channels', {})
+            if str(channel.epg_id) not in channels:
+                logger.error(f"Unable to find expected epg_channel [{channel.epg_id}] in {len(channels)} epg channels.")
+                return None
+            epg = channels[str(channel.epg_id)]
+            program_fields = epg_data['__meta__']['program_fields']
+            pos_start = program_fields.index('start')
+            pos_end = program_fields.index('end')
+            programs = [program for program in epg if program[pos_start] <= for_time_msec <= program[pos_end]]
+            if len(programs) > 0:
+                return Program(programs[0], epg_data['synopses'])
             return None
-        epg = self.epg['channels'][str(channel.epg_id)]
-        program_fields = self.__epg['__meta__']['program_fields']
-        pos_start = program_fields.index('start')
-        pos_end = program_fields.index('end')
-        programs = [program for program in epg if program[pos_start] <= for_time_msec <= program[pos_end]]
-        if len(programs) > 0:
-            return Program(programs[0], self.epg['synopses'])
-        return None
 
     def find_program(self, name: str):
-        program_fields = self.__epg['__meta__']['program_fields']
+        with self.__epg_lock:
+            epg_data = self.__epg
+        if 'channels' not in epg_data:
+            return []
+        program_fields = epg_data['__meta__']['program_fields']
         results = {}
-        synopses = self.__epg['synopses']
-        for k, v in self.__epg['channels'].items():
+        synopses = epg_data['synopses']
+        for k, v in epg_data['channels'].items():
             for program in v:
                 match1 = algorithims.trigram(program[program_fields.index('title')], name)
                 match2 = algorithims.trigram(program[program_fields.index('episode_title')], name)
@@ -183,18 +197,21 @@ class FetchTV(FetchTvInterface):
         self.__account = None  # type: Optional[Account]
         self.__set_top_boxes = {}  # type: Dict[str, SetTopBox]
         self.__message_handler = FetchTvMessageHandler('FetchTv', self, ping_sec)
-        self.__epg_lock = threading.Lock()
+        self.__epg_lock = threading.RLock()
+        self.__stop = threading.Event()
         self.__epg_thread = None
         self.login_error: str | None = None
 
-    def get_boxes(self):
-        return self.__set_top_boxes
+    def get_boxes(self) -> Dict[str, FetchTvBox]:
+        """A snapshot of the boxes found so far, keyed by terminal id"""
+        return dict(self.__set_top_boxes)
 
     def get_box(self, terminal_id: str):
         return self.__set_top_boxes[terminal_id] if terminal_id in self.__set_top_boxes.keys() else None
 
     def close(self):
         self.__connected = False
+        self.__stop.set()
         if self.__epg_thread is not None:
             self.__epg_thread.join(timeout=10)
         self.__message_handler.close()
@@ -202,6 +219,9 @@ class FetchTV(FetchTvInterface):
 
     def login(self, activation_code: str, pin: str) -> bool:
         self.login_error = None
+        if self.__connected:
+            logger.warning("FetchTV --> already logged in, call close() before logging in again.")
+            return True
         params = {}
         data = {"activation_code": activation_code, "pin": pin}
         response = self.__request('login', URL_AUTHENTICATE, params, data)
@@ -214,7 +234,8 @@ class FetchTV(FetchTvInterface):
         logger.info("FetchTV --> login successful.")
         self.__account = Account(response)
         self.__connected = True
-        self.__epg_thread = threading.Thread(target=self.__update_epg_periodic)
+        self.__stop.clear()
+        self.__epg_thread = threading.Thread(target=self.__update_epg_periodic, daemon=True)
         self.__epg_thread.start()
         self.__message_handler.connect(
             url=URL_MESSAGES,
@@ -226,7 +247,7 @@ class FetchTV(FetchTvInterface):
 
     def set_box(self, terminal_id, box_json: dict):
         self.__set_top_boxes[terminal_id] = FetchTvBox(self.__message_handler, box_json)
-        self.__update_epg()
+        self.__update_epg_async()
 
     def __request(self, action: str, url: str, params: dict, data: dict = None):
         try:
