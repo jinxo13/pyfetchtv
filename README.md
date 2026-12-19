@@ -86,6 +86,18 @@ coverage report -m
 The repository holds only these offline tests. Tests and scripts run against a real account or box, to explore
 its behaviour, are kept out of it.
 
+## Releasing
+
+Releases are published to PyPI by `.github/workflows/publish.yml` with trusted publishing, so no token is stored.
+
+1. Raise `__version__` in `pyfetchtv/_version.py` and add a section to `CHANGELOG.md`.
+2. Merge the changes to `main`.
+3. Create a GitHub release with the tag `vX.Y.Z`. The workflow refuses a tag that does not match the version.
+
+The workflow runs the tests, builds the package, checks it with twine and uploads it to PyPI. For a trial, run the
+workflow by hand from the Actions tab: it uploads to TestPyPI, which accepts each version only once. The one-off
+setup is described in the comment at the top of the workflow.
+
 ## Playback and recording controls
 
 **This example changes playback, starts and cancels a recording, and deletes
