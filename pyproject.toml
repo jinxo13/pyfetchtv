@@ -1,25 +1,39 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyfetchtv"
 dynamic = ["version"]
-description = "FetchTV library"
+description = "Unofficial Python client for Fetch TV set-top boxes: control, guide, recordings and live events"
 readme = "README.md"
 requires-python = ">=3.12"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["fetch", "fetchtv", "fetch tv", "set-top box", "pvr", "iptv", "epg", "australia"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Home Automation",
+    "Topic :: Multimedia :: Video",
+]
 authors = [{name = "Hamish McNeish"}]
 dependencies = [
     "requests>=2.32,<3",
     "jsonpath-ng>=1.7,<2",
     "websocket-client>=1.8,<2",
-    "fuzzy-match==0.0.1",
-    "numpy>=2,<3",
 ]
 
 [project.urls]
 Repository = "https://github.com/jinxo13/pyfetchtv"
+Changelog = "https://github.com/jinxo13/pyfetchtv/blob/main/CHANGELOG.md"
+Issues = "https://github.com/jinxo13/pyfetchtv/issues"
 
 [tool.setuptools.dynamic]
 version = {attr = "pyfetchtv._version.__version__"}
