@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.3 (2026-12-19)
+
+### Added
+- `FetchTV(device_id=...)` sets the device id sent to Fetch at login (`X-FTV-DeviceID`), which was always `xxxx`
+  for every client, and `new_device_id()` makes a random one. Two apps on the same account sent the same id and
+  may have been disconnecting each other's message connection. An app should make its id once and keep it, as each
+  new id may count as another device. The default is still `xxxx`.
+
 ## 0.7.2 (2026-12-19)
 
 ### Changed

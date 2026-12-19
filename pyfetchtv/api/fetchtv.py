@@ -1,3 +1,4 @@
+import secrets
 import threading
 from datetime import datetime, timedelta
 
@@ -17,12 +18,19 @@ from pyfetchtv.api.json_objects.epg_channel import EpgChannel
 from pyfetchtv.api.json_objects.epg_region import EpgRegion
 from pyfetchtv.api.helpers.similarity import trigram_similarity
 
+DEFAULT_DEVICE_ID = "xxxx"  # what every client sent before device_id could be given
 STANDARD_HEADERS = {
     "Accept": "application/json",
     "X-FTV-Capabilities": "no_pin,android,v3.21.1.4988,tenplay_v2",
     "X-FTV-Timeout": "3",
-    "X-FTV-DeviceID": "xxxx",
+    "X-FTV-DeviceID": DEFAULT_DEVICE_ID,
 }
+
+
+def new_device_id() -> str:
+    """A random device id (16 hex digits, like an Android device's). Keep it and pass it every time: each new id
+    may count as another device on the account."""
+    return secrets.token_hex(8)
 
 logger = logging.getLogger(__name__)
 
@@ -194,8 +202,16 @@ class FetchTV(FetchTvInterface):
     def account(self) -> Account:
         return self.__account
 
-    def __init__(self, ping_sec=60):
+    def __init__(self, ping_sec=60, device_id: str = DEFAULT_DEVICE_ID):
+        """
+        :param ping_sec: how often to ping the boxes
+        :param device_id: sent to Fetch at login (X-FTV-DeviceID). Give each app on the account its own, kept from
+            run to run (see new_device_id): two clients logged in as the same device may disconnect each other.
+        """
         super().__init__()
+        if not isinstance(device_id, str) or not device_id.strip():
+            raise ValueError("device_id must be a non-empty string")
+        self.__headers = {**STANDARD_HEADERS, "X-FTV-DeviceID": device_id.strip()}
         self.__epg_channels = {}
         self.__epg_regions = {}
         self.__subscribers = {}
@@ -224,6 +240,11 @@ class FetchTV(FetchTvInterface):
             self.__epg_thread.join(timeout=10)
         self.__message_handler.close()
         self.__session.close()
+
+    @property
+    def device_id(self) -> str:
+        """The device id sent to Fetch"""
+        return self.__headers["X-FTV-DeviceID"]
 
     def login(self, activation_code: str, pin: str) -> bool:
         self.login_error = None
@@ -261,7 +282,7 @@ class FetchTV(FetchTvInterface):
         try:
             response = self.__session.request(
                 "POST" if data is not None else "GET", url,
-                params=params, headers=STANDARD_HEADERS, data=data, timeout=(5, 30),
+                params=params, headers=self.__headers, data=data, timeout=(5, 30),
             )
             if response.status_code != 200:
                 error = f"HTTP_{response.status_code}"
