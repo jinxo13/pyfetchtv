@@ -29,7 +29,13 @@ The primary classes are:
 
 ## Installation
 
-From the repository root, run `python -m pip install .` in your virtual environment.
+In your virtual environment, install it from [PyPI](https://pypi.org/project/pyfetchtv/):
+
+```sh
+python -m pip install pyfetchtv
+```
+
+Or from a checkout, from the repository root: `python -m pip install .`
 
 ## List your boxes
 

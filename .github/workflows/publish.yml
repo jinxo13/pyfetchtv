@@ -1,8 +1,10 @@
 # Publishes pyfetchtv to PyPI with trusted publishing (no token is stored anywhere).
 #
 # - Publishing a GitHub release (tag vX.Y.Z) uploads that version to PyPI.
-# - Running this workflow by hand (Actions tab, "Run workflow") uploads the chosen branch or tag to TestPyPI, as a
-#   trial. TestPyPI refuses a version it already has, so a trial of a released version works once.
+# - Running this workflow by hand (Actions tab, "Run workflow") uploads to TestPyPI by default, as a trial, or to
+#   PyPI: "ref" names the tag to build (vX.Y.Z; for PyPI it must match the package version), for example to publish
+#   a release made before this workflow existed. Without a ref it builds the branch it is run on. Each index
+#   refuses a version it already has, so each version can be uploaded to each once.
 #
 # One-off setup on pypi.org and test.pypi.org: Account settings, Publishing, add a trusted publisher for owner
 # jinxo13, repository pyfetchtv, workflow publish.yml, environment "pypi" (or "testpypi"). In this repository's
@@ -14,6 +16,16 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      target:
+        description: Where to upload
+        type: choice
+        options: [testpypi, pypi]
+        default: testpypi
+      ref:
+        description: Tag to build (vX.Y.Z); empty builds the branch this runs on
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -25,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -34,9 +47,9 @@ jobs:
       - name: Test
         run: python -m unittest discover
       - name: The release tag matches the package version
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.target == 'pypi'
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.ref }}
         run: |
           version=$(python -c "import pyfetchtv._version as v; print(v.__version__)")
           if [ "$TAG" != "v$version" ]; then
@@ -55,7 +68,7 @@ jobs:
 
   pypi:
     name: Upload to PyPI
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || inputs.target == 'pypi'
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -72,7 +85,7 @@ jobs:
 
   testpypi:
     name: Upload to TestPyPI
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
     needs: build
     runs-on: ubuntu-latest
     environment:
