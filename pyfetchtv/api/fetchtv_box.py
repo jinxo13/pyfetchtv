@@ -206,6 +206,10 @@ class FetchTvBox(FetchTvBoxInterface):
 
     def __process_recording_update(self, event_name: str, json: dict) -> SubscriberMessage:
         recording = Recording(self, json)
+        if json.get('id') is None:
+            # the box has sent one: it cannot be looked up, so it is passed on but not kept
+            logger.warning(f'FetchTV --> {event_name} for a recording without an id')
+            return self.__result(recording.to_dict(), MessageTypeIn.RECORDINGS_UPDATE, MessageType.RECORDING)
         self._recordings.items[recording.id] = recording
         msg_command = MessageTypeIn.RECORDINGS_UPDATE
         if event_name == 'RECORD_PROGRAM_SUCCESS':

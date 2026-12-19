@@ -144,10 +144,15 @@ class Recordings(JsonObject):
         self.__future = {}
         self.__active = self._get_json_value(json, 'activeRecordings', [])
         self.set_future(json, 'currentFutureRecordings')
-        self.__items = {itm['id']: Recording(self.__box, itm) for itm in self._get_json_value(json, 'recordings', [])}
+        self.__items = self.__by_id(self._get_json_value(json, 'recordings', []))
 
     def set_future(self, json, tag):
-        self.__future = {item['id']: Recording(self.__box, item) for item in self._get_json_value(json, tag, [])}
+        self.__future = self.__by_id(self._get_json_value(json, tag, []))
+
+    def __by_id(self, items) -> Dict[int, 'Recording']:
+        """Recordings keyed by id. One without an id (the box has sent one) is left out: it cannot be looked up."""
+        return {item['id']: Recording(self.__box, item) for item in items or []
+                if isinstance(item, dict) and item.get('id') is not None}
 
     def set_series(self, series: List[Series]):
         """Replace the series list in place, so references to recordings.series stay current"""

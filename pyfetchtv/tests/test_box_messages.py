@@ -89,6 +89,16 @@ class ProcessMessageTests(unittest.TestCase):
             with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
                 self.assertEqual(self.process(message).group, MessageType.UNKNOWN)
 
+    def test_a_recording_update_without_an_id_is_passed_on_but_not_kept(self):
+        before = dict(self.box.recordings.items)
+        for rec in (recording_json(None, 20, "Null id"), {k: v for k, v in recording_json().items() if k != "id"}):
+            with self.assertLogs("pyfetchtv.api.fetchtv_box", "WARNING"):
+                result = self.process(update({"eventName": "RECORD_PROGRAM_SUCCESS", "recording": rec}))
+            self.assertEqual(result.group, MessageType.RECORDING)
+        self.assertEqual(self.box.recordings.items, before)
+        self.assertNotIn(None, self.box.recordings.future)
+        self.assertNotIn(0, self.box.recordings.future)
+
     def test_recording_lifecycle(self):
         rec = recording_json(10, 20, "New")
         result = self.process(update({"eventName": "RECORD_PROGRAM_SUCCESS", "recording": rec}, active=[10]))
