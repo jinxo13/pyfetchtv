@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 (2026-12-19)
 
 ### Added
 - `FetchTV(device_id=...)` sets the device id sent to Fetch at login (`X-FTV-DeviceID`), which was always `xxxx`
