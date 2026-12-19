@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-20)
 
 ### Added
 - After a reconnect, what changed on a box while the connection was down is published to subscribers as the messages
