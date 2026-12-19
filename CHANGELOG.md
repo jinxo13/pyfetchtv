@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.1 (2026-12-20)
+
+### Fixed
+- When the message connection closes, it reconnects at once (after 0.5 s, waiting longer while attempts keep
+  failing, up to a minute) instead of at the next send, which was often the next ping up to `ping_sec` later. An
+  attempt that failed to connect used to leave no connection at all until a send failed.
+- A connection that still sends but receives nothing is replaced: when nothing at all has been received for
+  `2 * ping_sec + 15` seconds (two pings unanswered), it reconnects. Seen live: a connection received nothing for
+  five and a half minutes, with no error, while its pings kept going out, and the app showed a stale state
+  throughout. While reconnects bring nothing (a box that is off), the silence allowed doubles each time, up to
+  15 minutes.
 ## 0.8.0 (2026-12-20)
 
 ### Added

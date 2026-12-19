@@ -190,8 +190,10 @@ time.sleep(CMD_DELAY)
 
 ## Dropped connections
 
-The message connection to Fetch drops from time to time and reconnects by itself, usually within seconds.
-What happens meanwhile:
+The message connection to Fetch drops from time to time and reconnects by itself, usually within a second: as
+soon as the socket closes (waiting longer between attempts while they keep failing), when a send fails, and when
+nothing at all has been received for `2 * ping_sec + 15` seconds (a connection that still sends but no longer
+receives). What happens meanwhile:
 
 - A command sent while the connection is down is not sent, and not sent later either. Each command
   (`record_program`, `cancel_recording`, `delete_recordings`, `send_key`, ...) returns `False` when that happens,
