@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 (2026-12-19)
 
 ### Fixed
 - After the message connection reconnects, `FetchTvMessageHandler` asks each box for its whole state
