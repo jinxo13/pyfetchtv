@@ -96,6 +96,22 @@ class SendTests(unittest.TestCase):
         self.handler.on_open()
         self.handler.on_error("boom")
 
+    def test_a_reconnect_asks_each_box_for_its_state(self):
+        fetchtv = MagicMock()
+        fetchtv.account.terminals = {"a": 1, "b": 2}
+        handler = FetchTvMessageHandler("test", fetchtv)
+        handler.send_message = self.sent.append
+        handler.on_open()
+        self.assertEqual(self.sent, [], "the first connection asks nothing")
+        with self.assertLogs("pyfetchtv.api.fetchtv_messages", "INFO"):
+            handler.on_open()
+        self.assertEqual([(m["to"], m["message"]["type"]) for m in self.sent],
+                         [("a", "ARE_YOU_ALIVE"), ("a", "FUTURE_RECORDINGS_LIST"),
+                          ("b", "ARE_YOU_ALIVE"), ("b", "FUTURE_RECORDINGS_LIST")])
+        fetchtv.account = None
+        handler.on_open()
+        self.assertEqual(len(self.sent), 4, "no account: nothing to ask")
+
 
 class ReceiveTests(unittest.TestCase):
     def setUp(self):
