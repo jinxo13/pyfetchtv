@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-19)
 
 ### Changed
 - Licensed under the MIT licence.
