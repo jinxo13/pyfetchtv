@@ -179,9 +179,9 @@ class WsHandlerTests(unittest.TestCase):
         self.assertEqual(len(FakeSocket.instances), 1)
 
     def test_reconnect_is_refused_once_closed(self):
-        self.connect()
+        sock = self.connect()
         self.handler.close()
-        self.handler._WsMessageHandler__reconnect()
+        self.handler._WsMessageHandler__reconnect(sock)
         self.assertEqual(len(FakeSocket.instances), 1)
 
     def test_close_stops_the_threads(self):
@@ -211,3 +211,182 @@ class WsHandlerTests(unittest.TestCase):
         self.handler._WsMessageHandler__message_socket_thread.join(WAIT)
         sock2 = self.connect()
         self.assertIsNot(sock, sock2)
+
+    # Reconnecting when the socket closes
+
+    def wait_for_sockets(self, count, tries=500):
+        """How many sockets there are once there are `count` (or the tries, 10 ms apart, run out)"""
+        pause = threading.Event()
+        for _ in range(tries):
+            if len(FakeSocket.instances) >= count:
+                break
+            pause.wait(0.01)
+        return len(FakeSocket.instances)
+
+    def quick(self):
+        self.handler.RECONNECT_FIRST_SEC = 0.01
+
+    def test_a_closed_socket_is_replaced_without_waiting_for_a_send(self):
+        # It used to stay closed until the next send (often the next ping, up to ping_sec later) failed
+        self.quick()
+        sock = self.connect()
+        self.open(sock)
+        with self.assertLogs(ws_message_handler.logger, "INFO") as logs:
+            sock.callbacks["on_close"](sock, None, None)
+            self.assertEqual(self.wait_for_sockets(2), 2)
+        self.assertIn("Trying to reconnect", "\n".join(logs.output))
+        self.assertTrue(FakeSocket.instances[1].started.wait(WAIT))
+
+    def test_no_reconnect_for_a_socket_that_never_opened_before_the_first_open(self):
+        self.quick()
+        sock = self.connect()
+        sock.callbacks["on_close"](sock, None, None)  # connect() failed: the caller sees is_connected False
+        self.assertEqual(self.wait_for_sockets(2, tries=20), 1)  # the reconnect would come in 10 ms
+
+    def test_no_reconnect_when_closed_on_purpose(self):
+        self.quick()
+        sock = self.connect()
+        self.open(sock)
+        self.handler.close()
+        sock.callbacks["on_close"](sock, 1000, "bye")
+        self.assertEqual(self.wait_for_sockets(2, tries=20), 1)  # the reconnect would come in 10 ms
+
+    def test_the_close_of_a_replaced_socket_is_ignored(self):
+        # A failed send replaces the socket; the old socket's close must not start a second reconnect
+        self.quick()
+        old = self.connect()
+        self.open(old)
+        old.send_error = OSError("reset")
+        with self.assertLogs(ws_message_handler.logger, "ERROR"):
+            self.assertFalse(self.handler.send_message({"a": 1}))
+        self.assertEqual(len(FakeSocket.instances), 2)
+        old.callbacks["on_close"](old, None, None)
+        self.assertEqual(self.wait_for_sockets(3, tries=20), 2)
+
+    def test_two_reasons_to_reconnect_make_one_reconnect(self):
+        old = self.connect()
+        self.open(old)
+        self.handler._WsMessageHandler__reconnect(old)
+        self.handler._WsMessageHandler__reconnect(old)  # e.g. a failed send right after the close
+        self.assertEqual(len(FakeSocket.instances), 2)
+
+    def test_a_failed_attempt_is_retried_after_a_growing_wait(self):
+        sock = self.connect()
+        self.open(sock)
+        self.assertEqual(self.handler._reconnect_delay(), 0.5)
+        self.handler._WsMessageHandler__reconnect(sock)
+        self.assertEqual(self.handler._reconnect_delay(), 1.0)  # the new one has not opened yet
+        for _ in range(10):
+            self.handler._WsMessageHandler__reconnect(FakeSocket.instances[-1])
+        self.assertEqual(self.handler._reconnect_delay(), 60.0)
+        self.open(FakeSocket.instances[-1])
+        self.assertEqual(self.handler._reconnect_delay(), 0.5)
+
+    def test_a_failed_attempt_reconnects_again(self):
+        # Before, an attempt that failed to connect left no socket at all until the next send
+        self.quick()
+        sock = self.connect()
+        self.open(sock)
+        with self.assertLogs(ws_message_handler.logger, "INFO"):
+            sock.callbacks["on_close"](sock, None, None)
+            self.assertEqual(self.wait_for_sockets(2), 2)
+            attempt = FakeSocket.instances[1]
+            self.assertTrue(attempt.started.wait(WAIT))
+            attempt.callbacks["on_close"](attempt, None, None)  # it could not connect
+            self.assertEqual(self.wait_for_sockets(3), 3)
+
+
+class ReceiveWatchdogTests(unittest.TestCase):
+    """A socket that still sends but receives nothing (seen live: five minutes without a word, no error) is replaced"""
+
+    def setUp(self):
+        patcher = patch.object(ws_message_handler.websocket, "WebSocketApp", FakeSocket)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        FakeSocket.instances = []
+        self.now = [1000.0]
+        self.handler = Handler(ping_sec=30)
+        self.handler._clock = lambda: self.now[0]
+        self.addCleanup(self.handler.close)
+        self.handler.connect("wss://example.invalid")
+        self.sock = FakeSocket.instances[-1]
+        self.assertTrue(self.sock.started.wait(WAIT))
+        self.sock.callbacks["on_open"](self.sock)
+
+    def check(self):
+        self.handler._check_receiving()
+        return len(FakeSocket.instances)
+
+    def test_the_timeout_follows_the_ping_interval(self):
+        self.assertEqual(self.handler.receive_timeout_sec, 75)
+        self.assertEqual(Handler(ping_sec=60).receive_timeout_sec, 135)
+
+    def test_silence_within_the_timeout_is_fine(self):
+        self.now[0] += 75
+        self.assertEqual(self.check(), 1)
+
+    def test_a_silent_socket_is_replaced(self):
+        self.now[0] += 76
+        with self.assertLogs(ws_message_handler.logger, "WARNING") as logs:
+            self.assertEqual(self.check(), 2)
+        self.assertIn("Nothing received for 76 s", logs.output[0])
+        self.assertTrue(self.sock.closed.is_set())
+
+    def test_anything_received_counts(self):
+        self.now[0] += 70
+        self.sock.callbacks["on_message"](self.sock, "another client's ping")
+        self.now[0] += 70
+        self.assertEqual(self.check(), 1)
+
+    def test_the_silence_allowed_doubles_while_reconnects_bring_nothing_and_resets_on_a_message(self):
+        # A box that is off answers nothing: no reconnect every few minutes for that
+        self.now[0] += 76
+        with self.assertLogs(ws_message_handler.logger, "WARNING"):
+            self.assertEqual(self.check(), 2)
+        FakeSocket.instances[-1].callbacks["on_open"](FakeSocket.instances[-1])
+        self.now[0] += 140
+        self.assertEqual(self.check(), 2)  # 150 s allowed now
+        self.now[0] += 11
+        with self.assertLogs(ws_message_handler.logger, "WARNING"):
+            self.assertEqual(self.check(), 3)
+        newest = FakeSocket.instances[-1]
+        newest.callbacks["on_open"](newest)
+        newest.callbacks["on_message"](newest, "PONG")
+        self.now[0] += 76
+        with self.assertLogs(ws_message_handler.logger, "WARNING"):
+            self.assertEqual(self.check(), 4)  # back to 75 s
+
+    def test_the_silence_allowed_stops_growing(self):
+        for _ in range(12):
+            self.now[0] += 10_000
+            with self.assertLogs(ws_message_handler.logger, "WARNING"):
+                self.handler._check_receiving()
+        self.now[0] += 900
+        count = len(FakeSocket.instances)
+        self.assertEqual(self.check(), count)
+        self.now[0] += 1
+        with self.assertLogs(ws_message_handler.logger, "WARNING"):
+            self.assertEqual(self.check(), count + 1)
+
+    def test_no_check_once_closed(self):
+        self.handler.close()
+        self.now[0] += 1000
+        self.assertEqual(self.check(), 1)
+
+    def test_the_ping_loop_checks(self):
+        handler = Handler(ping_sec=0.01)
+        handler.receive_timeout_sec = 0
+        handler._WsMessageHandler__silence_allowed = 0.0
+        self.addCleanup(handler.close)
+        before = len(FakeSocket.instances)
+        handler.connect("wss://example.invalid")
+        sock = FakeSocket.instances[-1]
+        self.assertTrue(sock.started.wait(WAIT))
+        with self.assertLogs(ws_message_handler.logger, "WARNING"):
+            sock.callbacks["on_open"](sock)
+            pause = threading.Event()
+            for _ in range(500):
+                if len(FakeSocket.instances) > before + 1:
+                    break
+                pause.wait(0.01)
+        self.assertGreater(len(FakeSocket.instances), before + 1)

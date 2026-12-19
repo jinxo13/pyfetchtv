@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+import time
 from abc import ABC, abstractmethod
 from threading import Thread
 
@@ -11,9 +12,13 @@ logger = logging.getLogger(__name__)
 
 class WsMessageHandler(ABC):
     """
-    Maintains a websocket connection, pings the server periodically and reconnects
-    when the connection is found to be closed.
+    Maintains a websocket connection, pings the server periodically and reconnects: when the connection closes
+    (after a short wait that grows while attempts keep failing), when a send fails, and when nothing at all has
+    been received for longer than receive_timeout_sec (a socket that still sends but no longer receives).
     """
+    RECONNECT_FIRST_SEC = 0.5  # wait before reconnecting after a close; doubles while attempts keep failing
+    RECONNECT_MAX_SEC = 60.0
+    RECEIVE_TIMEOUT_MAX_SEC = 900.0  # the silence allowed doubles after each reconnect that brings nothing, to this
 
     def __init__(self, name: str, ping_sec: int = 60):
         self.__connected = False
@@ -27,6 +32,12 @@ class WsMessageHandler(ABC):
         self.__url = ''
         self.__headers = {}
         self.__cookie = ''
+        self._clock = time.monotonic
+        # Nothing received for this long, while pings go out every ping_sec, means a dead socket (two answers missed)
+        self.receive_timeout_sec = 2 * ping_sec + 15
+        self.__silence_allowed = self.receive_timeout_sec
+        self.__last_received = self._clock()
+        self.__attempts = 0  # reconnects since the socket last opened
 
     @property
     def name(self):
@@ -57,10 +68,23 @@ class WsMessageHandler(ABC):
         while self.__connected:
             try:
                 self.keep_alive()
+                self._check_receiving()
             except Exception:
                 logger.error(f"{self.name} --> Keep alive failed", exc_info=True)
             if self.__stop.wait(self.__ping_sec):
                 break
+
+    def _check_receiving(self):
+        """Reconnect if nothing at all has been received for longer than the silence allowed. Each such reconnect
+        that brings nothing doubles the silence allowed (up to RECEIVE_TIMEOUT_MAX_SEC), so a box that is off does
+        not cause a reconnect every few minutes; anything received puts it back to receive_timeout_sec."""
+        silent = self._clock() - self.__last_received
+        if not self.__connected or silent <= self.__silence_allowed:
+            return
+        logger.warning(f"{self.name} --> Nothing received for {silent:.0f} s: reconnecting")
+        self.__silence_allowed = min(self.__silence_allowed * 2, self.RECEIVE_TIMEOUT_MAX_SEC)
+        self.__last_received = self._clock()
+        self.__reconnect(self.__message_socket)
 
     def __new_socket(self) -> websocket.WebSocketApp:
         return websocket.WebSocketApp(
@@ -91,6 +115,8 @@ class WsMessageHandler(ABC):
             self.__message_socket_thread.start()
 
     def __on_message(self, ws, message):
+        self.__last_received = self._clock()
+        self.__silence_allowed = self.receive_timeout_sec
         try:
             self.on_message(message)
         except Exception:
@@ -101,6 +127,8 @@ class WsMessageHandler(ABC):
 
     def __on_open(self, ws):
         self.__connected = True
+        self.__attempts = 0
+        self.__last_received = self._clock()  # the silence is counted from here
         if not self.__keep_alive.is_alive():
             self.__keep_alive = Thread(target=self._keep_alive, daemon=True)
             self.__keep_alive.start()
@@ -118,19 +146,38 @@ class WsMessageHandler(ABC):
 
     def __on_close(self, ws, status_code=None, message=None):
         logger.info(f"{self.name} --> Web socket closed ({status_code}) {message or ''}")
+        # Reconnect when the current socket closes (also when an attempt to connect fails), not on close(), and not
+        # for a socket already replaced. This runs on the socket's thread, which the reconnect waits for: use another.
+        if self.__connected and not self.__stop.is_set() and ws is self.__message_socket:
+            Thread(target=self.__reconnect_after, args=(ws, self._reconnect_delay()), daemon=True).start()
 
-    def __reconnect(self):
+    def _reconnect_delay(self) -> float:
+        """Seconds to wait before reconnecting after a close: short at first, doubling while attempts fail"""
+        return min(self.RECONNECT_FIRST_SEC * 2 ** self.__attempts, self.RECONNECT_MAX_SEC)
+
+    def __reconnect_after(self, failed, delay: float):
+        if not self.__stop.wait(delay):
+            self.__reconnect(failed)
+
+    def __reconnect(self, failed):
+        """Replace the socket `failed`, unless it has been replaced already (two reasons to reconnect at once
+        make one reconnect) or the handler was closed"""
         with self.__lock:
             if self.__stop.is_set():
                 return  # closed on purpose
+            if failed is not self.__message_socket:
+                return  # replaced already
             logger.info(f"{self.name} --> Trying to reconnect websocket....")
+            self.__attempts += 1
+            self.__message_socket = None  # its close is not one to reconnect for
             try:
                 # cleanup old connection
-                if self.__message_socket:
-                    self.__message_socket.close()
+                if failed:
+                    failed.close()
             except Exception:
                 logger.info(f"{self.name} --> Closing the old socket failed", exc_info=True)
-            self.__message_socket_thread.join(5)
+            if self.__message_socket_thread is not threading.current_thread():
+                self.__message_socket_thread.join(5)
             self.__message_socket = self.__new_socket()
             self.__message_socket_thread = Thread(target=self.__start, daemon=True)
             self.__message_socket_thread.start()
@@ -140,13 +187,14 @@ class WsMessageHandler(ABC):
         Send a message, reconnecting (the message is not re-sent) if the socket is not usable.
         :return: True if the message was sent
         """
+        sock = self.__message_socket
         try:
-            self.__message_socket.send(json.dumps(message))
+            sock.send(json.dumps(message))
             return True
         except Exception:
             logger.error(f"{self.name} --> Send message failed.", exc_info=True)
             if self.__connected:
-                self.__reconnect()
+                self.__reconnect(sock)
             return False
 
     def close(self):
