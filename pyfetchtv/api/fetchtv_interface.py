@@ -17,6 +17,7 @@ class SubscriberMessage:
         self.__group = msg_group
         self.__command = msg_command
         self.__terminal_id = terminal_id
+        self.sequence = 0  # set as the message is published: 1, 2, 3... in the order messages were published
 
     @property
     def time(self) -> int:
@@ -44,7 +45,8 @@ class SubscriberMessage:
             'message': self.__message,
             'group': self.__group.name,
             'command': self.__command.name,
-            'terminal_id': self.__terminal_id
+            'terminal_id': self.__terminal_id,
+            'sequence': self.sequence
         }
 
 

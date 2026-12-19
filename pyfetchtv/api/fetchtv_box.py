@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 class FetchTvBox(FetchTvBoxInterface):
 
     def send_key(self, key: RemoteKey):
-        self.__msg_handler.send_remote_key(self.terminal_id, key)
+        return self.__msg_handler.send_remote_key(self.terminal_id, key)
 
     def __init__(self, msg_handler: FetchTvMessagesInterface, json):
         super().__init__(json)
@@ -52,10 +52,10 @@ class FetchTvBox(FetchTvBoxInterface):
             return self.__received_changed.wait_for(lambda: self.__received[reply.name] > before, timeout)
 
     def ping(self):
-        self.__msg_handler.send_ping(self.terminal_id)
+        return self.__msg_handler.send_ping(self.terminal_id)
 
     def is_alive(self):
-        self.__msg_handler.send_is_alive(self.terminal_id)
+        return self.__msg_handler.send_is_alive(self.terminal_id)
 
     def process_message(self, message: dict) -> SubscriberMessage:
         return self.process_message_events(message)[-1]
@@ -66,6 +66,8 @@ class FetchTvBox(FetchTvBoxInterface):
             events = self.__process_series_tag_list(message['message'].get('data'))
         elif msg_type == MessageTypeIn.RECORDINGS_UPDATE.name:
             events = self.__process_recordings_update(message['message'].get('data') or {})
+        elif msg_type == MessageTypeIn.I_AM_ALIVE.name and isinstance(message['message'].get('data'), dict):
+            events = self.__process_box_state(message['message']['data'])
         else:
             events = [self.__process_message(message)]
         with self.__received_changed:
@@ -163,6 +165,53 @@ class FetchTvBox(FetchTvBoxInterface):
                                     MessageType.SERIES))
         return events
 
+    def __process_box_state(self, data: dict) -> List[SubscriberMessage]:
+        """
+        The box's whole state (I_AM_ALIVE, which it sends after a reconnect, or after a silence): take it in place,
+        and report what changed since the state held, as the events the box would have sent (it sends none for
+        what happened while the connection was down), followed by BOX_FOUND.
+        """
+        before = _Snapshot(self.recordings)
+        self.update(data)
+        events = self.__changes(before, _Snapshot(self.recordings))
+        if events:
+            logger.info(f'FetchTV --> {self.terminal_id} state refreshed: {len(events)} changes since the last state')
+        return events + [self.__result({}, MessageTypeIn.BOX_FOUND, MessageType.BOX)]
+
+    def __changes(self, old: '_Snapshot', new: '_Snapshot') -> List[SubscriberMessage]:
+        """Events for the differences between two snapshots of the recordings and series, in the order the box
+        would have sent them"""
+        def recording(rec_id) -> dict:
+            found = new.items.get(rec_id) or new.future.get(rec_id) or old.items.get(rec_id) or old.future.get(rec_id)
+            return found.to_dict() if found is not None else {'id': rec_id}
+
+        def event(rec_id, command: MessageTypeIn) -> SubscriberMessage:
+            return self.__result(recording(rec_id), command, MessageType.RECORDING)
+
+        events = []
+        deleted = [rec.to_dict() for rec_id, rec in old.items.items()
+                   if not rec.pending_delete and (rec_id not in new.items or new.items[rec_id].pending_delete)]
+        if deleted:
+            events.append(self.__result(deleted, MessageTypeIn.RECORDINGS_DELETE, MessageType.RECORDINGS))
+        for rec_id in _in_order(old.active - new.active):  # it was recording: it finished, or was stopped
+            events.append(event(rec_id, MessageTypeIn.RECORD_PROGRAM_STOP))
+        for rec_id in _in_order(old.future.keys() - new.future.keys() - old.active - new.active):
+            # booked, and no longer: it made a file (started and ended in the gap), or was cancelled
+            events.append(event(rec_id, MessageTypeIn.RECORD_PROGRAM_STOP if rec_id in new.items
+                                else MessageTypeIn.RECORD_PROGRAM_CANCEL))
+        for rec_id in _in_order(new.future.keys() - old.future.keys()):
+            events.append(event(rec_id, MessageTypeIn.RECORD_PROGRAM_SUCCESS))
+        for rec_id in _in_order(new.active - old.active):
+            events.append(event(rec_id, MessageTypeIn.RECORD_PROGRAM_START))
+        reported = old.future.keys() | new.future.keys() | old.active | new.active
+        for rec_id in _in_order(new.items.keys() - old.items.keys() - reported):  # recorded entirely while away
+            events.append(event(rec_id, MessageTypeIn.RECORDINGS_UPDATE))
+        events += [self.__result(s.to_dict(), MessageTypeIn.SERIES_ADDED, MessageType.SERIES)
+                   for link, s in new.series.items() if link not in old.series]
+        events += [self.__result(s.to_dict(), MessageTypeIn.SERIES_CANCELLED, MessageType.SERIES)
+                   for link, s in old.series.items() if link not in new.series]
+        return events
+
     def __process_recordings_update(self, data: dict) -> List[SubscriberMessage]:
         """
         A RECORDINGS_UPDATE carries a batch of updates, which can mix series tag and recording events
@@ -226,23 +275,22 @@ class FetchTvBox(FetchTvBoxInterface):
         return self.__result(recording.to_dict(), msg_command, MessageType.RECORDING)
 
     def update_media_state(self):
-        self.__msg_handler.send_media_state(self.terminal_id)
+        return self.__msg_handler.send_media_state(self.terminal_id)
 
     def play_channel(self, channel_id: str):
-        self.__msg_handler.play_channel(self.terminal_id, channel_id)
+        return self.__msg_handler.play_channel(self.terminal_id, channel_id)
 
     def record_channel(self, channel_id: str):
-        self.play_channel(channel_id)
-        self.__msg_handler.send_remote_key(self.terminal_id, RemoteKey.Record)
+        return self.play_channel(channel_id) and self.__msg_handler.send_remote_key(self.terminal_id, RemoteKey.Record)
 
     def record_program(self, params: RecordProgramParameters):
-        self.__msg_handler.record_program(self.terminal_id, params)
+        return self.__msg_handler.record_program(self.terminal_id, params)
 
     def cancel_recording(self, program_id: str):
-        self.__msg_handler.cancel_recording(self.terminal_id, program_id)
+        return self.__msg_handler.cancel_recording(self.terminal_id, program_id)
 
     def delete_recordings(self, recording_ids: List[int]):
-        self.__msg_handler.send_delete_recordings(self.terminal_id, recording_ids)
+        return self.__msg_handler.send_delete_recordings(self.terminal_id, recording_ids)
 
     def get_current_program(self) -> Optional[Program]:
         channel_id = self.state.channel_id
@@ -252,7 +300,30 @@ class FetchTvBox(FetchTvBoxInterface):
         return self.__msg_handler.fetchtv.get_program(channel, int(datetime.now().timestamp() * 1000))
 
     def record_series(self, params: RecordSeriesParameters):
-        self.__msg_handler.record_series(self.terminal_id, params)
+        return self.__msg_handler.record_series(self.terminal_id, params)
 
     def cancel_series(self, program_id: str, series_link: str):
-        self.__msg_handler.cancel_series(self.terminal_id, program_id, series_link)
+        return self.__msg_handler.cancel_series(self.terminal_id, program_id, series_link)
+
+
+def _recording_id(value):
+    """A recording id as the recordings dicts key it (an int), whatever form a list held it in"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _in_order(ids) -> list:
+    """Recording ids in a fixed order, so events come out the same way each time"""
+    return sorted(ids, key=str)
+
+
+class _Snapshot:
+    """What a box's recordings and series were at one moment, to compare with a later state"""
+
+    def __init__(self, recordings):
+        self.items = dict(recordings.items)
+        self.future = dict(recordings.future)
+        self.active = {_recording_id(i) for i in recordings.active}
+        self.series = {s.series_link: s for s in recordings.series}

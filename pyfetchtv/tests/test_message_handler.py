@@ -2,8 +2,11 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
+from pyfetchtv.api import fetchtv_messages
+from pyfetchtv.api.const.message_types import MessageType, MessageTypeIn
 from pyfetchtv.api.const.remote_keys import RemoteKey
 from pyfetchtv.api.fetchtv_box_interface import RecordProgramParameters, RecordSeriesParameters
+from pyfetchtv.api.fetchtv_interface import SubscriberMessage
 from pyfetchtv.api.fetchtv_messages import FetchTvMessageHandler
 from pyfetchtv.tests import fixtures
 from pyfetchtv.tests.fixtures import envelope
@@ -133,18 +136,22 @@ class ReceiveTests(unittest.TestCase):
         self.assertIsNotNone(self.handler.last_received)
 
     def test_every_event_from_one_message_is_recorded_and_published_in_order(self):
+        events = [_event('added'), _event('cancelled'), _event('list')]
         self.box.process_message_events.side_effect = None
-        self.box.process_message_events.return_value = ["added", "cancelled", "list"]
+        self.box.process_message_events.return_value = events
         self.receive(envelope("SERIES_TAG_LIST", []))
-        self.assertEqual([c.args[0] for c in self.fetchtv.publish_to_subscribers.call_args_list],
-                         ["added", "cancelled", "list"])
-        self.assertEqual(self.handler.messages, ["added", "cancelled", "list"])
+        self.assertEqual([c.args[0] for c in self.fetchtv.publish_to_subscribers.call_args_list], events)
+        self.assertEqual(self.handler.messages, events)
+        self.assertEqual([e.sequence for e in events], [1, 2, 3])
 
-    def test_only_the_latest_eleven_messages_are_kept(self):
-        for i in range(15):
-            self.box.process_message.return_value = i
+    def test_the_newest_messages_are_kept_numbered_in_order(self):
+        for i in range(fetchtv_messages.KEPT_MESSAGES + 5):
+            self.box.process_message.return_value = _event(i)
             self.receive(envelope("PAUSED"))
-        self.assertEqual(self.handler.messages, list(range(4, 15)))
+        kept = self.handler.messages
+        self.assertEqual(len(kept), fetchtv_messages.KEPT_MESSAGES)
+        self.assertEqual([m.message for m in kept], list(range(5, fetchtv_messages.KEPT_MESSAGES + 5)))
+        self.assertEqual([m.sequence for m in kept], list(range(6, fetchtv_messages.KEPT_MESSAGES + 6)))
 
     def test_messages_returns_a_copy(self):
         self.receive(envelope("PAUSED"))
@@ -223,3 +230,24 @@ class ReceiveTests(unittest.TestCase):
                         json.dumps({"message": {"type": "PAUSED"}})):
                 self.receive(bad)
         self.fetchtv.publish_to_subscribers.assert_not_called()
+
+
+def _event(message) -> SubscriberMessage:
+    return SubscriberMessage(0, message, MessageType.UNKNOWN, MessageTypeIn.UNKNOWN, TID)
+
+
+class SendResultTests(unittest.TestCase):
+    def test_each_command_says_whether_it_was_sent(self):
+        handler = FetchTvMessageHandler("test", MagicMock())
+        params = RecordProgramParameters("10", "e1", "p1")
+        series = RecordSeriesParameters("S1", "10", "e1", "p1")
+        for sent in (True, False):
+            handler.send_message = lambda _msg, sent=sent: sent
+            for call in (lambda: handler.send_ping(TID), lambda: handler.send_is_alive(TID),
+                         lambda: handler.send_remote_key(TID, RemoteKey.Stop), lambda: handler.send_keycode(TID, "a"),
+                         lambda: handler.play_channel(TID, "10"), lambda: handler.send_media_state(TID),
+                         lambda: handler.send_future_recordings(TID), lambda: handler.send_series_tag_list(TID),
+                         lambda: handler.send_delete_recordings(TID, [1]),
+                         lambda: handler.record_program(TID, params), lambda: handler.cancel_recording(TID, "p1"),
+                         lambda: handler.record_series(TID, series), lambda: handler.cancel_series(TID, "p1", "S1")):
+                self.assertIs(call(), sent)

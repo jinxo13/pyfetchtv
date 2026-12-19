@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- After a reconnect, what changed on a box while the connection was down is published to subscribers as the messages
+  the box would have sent (`RECORD_PROGRAM_STOP`, `RECORD_PROGRAM_CANCEL`, `RECORD_PROGRAM_SUCCESS`,
+  `RECORD_PROGRAM_START`, `RECORDINGS_DELETE`, `RECORDINGS_UPDATE`, `SERIES_ADDED`, `SERIES_CANCELLED`), before
+  `BOX_FOUND`. The box sends none for that time, so an app waiting for a cancel it asked for just before the
+  connection dropped never heard of it.
+- Every command (`record_program`, `cancel_recording`, `delete_recordings`, `record_series`, `cancel_series`,
+  `play_channel`, `send_key`, `record_channel`, and the message handler's `send_*`) returns whether it was sent.
+  A command sent while the connection is down is not sent later; it used to fail silently.
+- Published messages carry a `sequence` number (also in `to_dict()`), one more than the message before.
+
+### Changed
+- When a box sends its whole state (`I_AM_ALIVE`, after every reconnect), the box object is updated in place instead
+  of being replaced: `get_box` returns the same object, and `recordings.items`, `future`, `active`, `series` and
+  `dvb_channels` stay the same dicts and lists. An app that kept the box saw its state freeze after the first
+  reconnect.
+- `messages` keeps the newest 100 messages, not 11: one update from the box can hold more than that.
+
 ## 0.7.4 (2026-12-19)
 
 ### Fixed

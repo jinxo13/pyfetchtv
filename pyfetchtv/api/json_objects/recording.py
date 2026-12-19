@@ -142,12 +142,25 @@ class Recordings(JsonObject):
         self.__box = box
         self.__series = [Series(item) for item in self._get_json_value(json, 'seriesTagList', [])]
         self.__future = {}
-        self.__active = self._get_json_value(json, 'activeRecordings', [])
+        self.__active = list(self._get_json_value(json, 'activeRecordings', None) or [])
         self.set_future(json, 'currentFutureRecordings')
         self.__items = self.__by_id(self._get_json_value(json, 'recordings', []))
 
+    def update(self, json: dict):
+        """Take everything from a new snapshot of the box's state (I_AM_ALIVE), in place, so references to the
+        lists and dicts stay current"""
+        self.set_series([Series(item) for item in self._get_json_value(json, 'seriesTagList', None) or []])
+        self.set_active(self._get_json_value(json, 'activeRecordings', None) or [])
+        self.set_future(json, 'currentFutureRecordings')
+        items = self.__by_id(self._get_json_value(json, 'recordings', []))
+        self.__items.clear()
+        self.__items.update(items)
+
     def set_future(self, json, tag):
-        self.__future = self.__by_id(self._get_json_value(json, tag, []))
+        """Replace the scheduled recordings in place, so references to recordings.future stay current"""
+        future = self.__by_id(self._get_json_value(json, tag, []))
+        self.__future.clear()
+        self.__future.update(future)
 
     def __by_id(self, items) -> Dict[int, 'Recording']:
         """Recordings keyed by id. One without an id (the box has sent one) is left out: it cannot be looked up."""
@@ -159,7 +172,8 @@ class Recordings(JsonObject):
         self.__series[:] = series
 
     def set_active(self, recordings_ids: List[int]):
-        self.__active = recordings_ids
+        """Replace the running recordings' ids in place, so references to recordings.active stay current"""
+        self.__active[:] = list(recordings_ids or [])
 
     @property
     def series(self) -> List[Series]:

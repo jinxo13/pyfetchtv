@@ -275,7 +275,10 @@ class FetchTV(FetchTvInterface):
         return True
 
     def set_box(self, terminal_id, box_json: dict):
-        self.__set_top_boxes[terminal_id] = FetchTvBox(self.__message_handler, box_json)
+        """Add a box from its state (I_AM_ALIVE). A box already known stays the same object: processing that
+        message updates it in place and reports what changed."""
+        if terminal_id not in self.__set_top_boxes:
+            self.__set_top_boxes[terminal_id] = FetchTvBox(self.__message_handler, box_json)
         self.__update_epg_async()
 
     def __request(self, action: str, url: str, params: dict, data: dict = None):
