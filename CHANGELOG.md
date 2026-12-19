@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.4 (2026-12-19)
+
+### Fixed
+- After the message connection reconnects, `FetchTvMessageHandler` asks each box for its whole state
+  (`ARE_YOU_ALIVE`) and its future recordings. Messages the box sent while the connection was down were lost, and
+  an update it sent 24 s after a reconnect was seen not to arrive either (later ones did), so an app could keep
+  showing a cancelled recording as booked or recording.
+
 ## 0.7.3 (2026-12-19)
 
 ### Added

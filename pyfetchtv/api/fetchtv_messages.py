@@ -32,6 +32,7 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         self._clock = time.monotonic
         self.__heard = {}  # terminal id -> when it last sent anything (self._clock)
         self.__away = set()  # terminal ids silent for that long since their last PONG
+        self.__opened = False  # the socket has been open before: a later open is a reconnect
         self.__messages = []  # type: List[SubscriberMessage]
         self.__lock = threading.Lock()
         self.__sequence = itertools.count(1)
@@ -135,6 +136,21 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
 
     def on_open(self):
         logger.info(f'{self.name} --> Connected to FetchTV Web Socket')
+        if self.__opened:
+            self.__refresh_after_reconnect()
+        self.__opened = True
+
+    def __refresh_after_reconnect(self):
+        """Asks each box for its whole state and its future recordings after a reconnect: what the box sent while
+        the socket was down is lost, and an update sent soon after the reconnect has been seen not to arrive either,
+        so what is held may be stale (a cancelled recording still listed as booked, for example)."""
+        account = self.__fetchtv.account
+        if not account:
+            return
+        for terminal_id in [*account.terminals]:  # a copy: set_box may add a box meanwhile
+            logger.info(f'{self.name} --> Reconnected: asking {terminal_id} for its state')
+            self.send_is_alive(terminal_id)
+            self.send_future_recordings(terminal_id)
 
     def on_error(self, error: str):
         logger.info(f"{self.name} --> {error}")
