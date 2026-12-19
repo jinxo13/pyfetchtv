@@ -76,15 +76,27 @@ class SetTopBox(JsonObject):
 
     def __init__(self, json):
         super().__init__(json)
-        hardware_json = self._get_json_path_value(json, '$.sysInfo.hardwareCapabilities') or {}
+        self._dvb_channels = {}
+        self.__load(json)
+        self._recordings = Recordings(self, json)
+
+    def __load(self, json):
+        hardware_json = dict(self._get_json_path_value(json, '$.sysInfo.hardwareCapabilities') or {})
         hardware_json['hardwareName'] = self._get_json_path_value(json, '$.sysInfo.hardwareName')
         hardware_json['hardwareType'] = self._get_json_path_value(json, '$.sysInfo.hardwareType')
         self._hardware = Hardware(hardware_json)
         self._storage = Storage(self._get_json_value(json, 'storageInfo', {}))
         self._state = State(self._get_json_value(json, 'state', {}))
-        self._recordings = Recordings(self, json)
         channels = [Channel(channel) for channel in self._get_json_value(json, 'dvbChannels', [])]
-        self._dvb_channels = {v.id: v for v in channels}
+        self._dvb_channels.clear()
+        self._dvb_channels.update({v.id: v for v in channels})
+
+    def update(self, json):
+        """Take a new snapshot of the box's whole state (I_AM_ALIVE) in place: this object, its recordings and their
+        lists stay the same objects, so references to them stay current"""
+        JsonObject.__init__(self, json)
+        self.__load(json)
+        self._recordings.update(json)
 
     @property
     def hardware(self) -> Hardware:

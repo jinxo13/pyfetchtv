@@ -79,26 +79,32 @@ class FetchTvBoxInterface(SetTopBox, ABC):
         pass
 
     @abstractmethod
-    def play_channel(self, channel_id: str):
+    def play_channel(self, channel_id: str) -> bool:
         """
         Changes to the channel provided
         :param channel_id:
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
     @abstractmethod
-    def record_channel(self, channel_id: str):
+    def record_channel(self, channel_id: str) -> bool:
         """
         Starts recording the provided channel
         :param channel_id:
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
     @abstractmethod
-    def record_program(self, params: RecordProgramParameters):
+    def record_program(self, params: RecordProgramParameters) -> bool:
         """
         Schedules the provided program to record.
         :param params: The program details
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
@@ -110,43 +116,53 @@ class FetchTvBoxInterface(SetTopBox, ABC):
         pass
 
     @abstractmethod
-    def record_series(self, params: RecordSeriesParameters):
+    def record_series(self, params: RecordSeriesParameters) -> bool:
         """
         Schedules the specified series to record
         :param params: The series details
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
     @abstractmethod
-    def cancel_series(self, program_id: str, series_link: str):
+    def cancel_series(self, program_id: str, series_link: str) -> bool:
         """
         Cancels the series from recording
         :param program_id:
         :param series_link:
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
     @abstractmethod
-    def send_key(self, key: RemoteKey):
+    def send_key(self, key: RemoteKey) -> bool:
         """
         Simulates pressing a remote key
         :param key:
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
     @abstractmethod
-    def cancel_recording(self, program_id: str):
+    def cancel_recording(self, program_id: str) -> bool:
         """
         Cancels the provided program from recording
         :param program_id:
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass
 
     @abstractmethod
-    def delete_recordings(self, recording_ids: List[int]):
+    def delete_recordings(self, recording_ids: List[int]) -> bool:
         """
         Deletes the provided recordings from the FetchTV box.
         These will be set to pending delete and eventually removed.
         :param recording_ids:
+        :return: True if the message was sent (a connection that has failed unnoticed can still lose it), False if
+        the connection was down: it is not sent later. Confirm changes from the box's messages or state.
         """
         pass

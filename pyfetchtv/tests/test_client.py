@@ -161,6 +161,15 @@ class BoxTests(unittest.TestCase):
         self.assertIs(client.get_box("t1"), box.return_value)
         self.assertIsNone(client.get_box("other"))
 
+    def test_a_known_box_stays_the_same_object(self):
+        client = FetchTV()
+        with patch.object(client, "_FetchTV__update_epg", lambda: None), \
+                patch.object(fetchtv_module, "FetchTvBox") as box:
+            client.set_box("t1", {"a": 1})
+            client.set_box("t1", {"a": 2})  # its state again, after a reconnect: processing it updates the box
+        box.assert_called_once()
+        self.assertIs(client.get_box("t1"), box.return_value)
+
     def test_get_boxes_is_a_snapshot(self):
         client = client_with_box()
         boxes = client.get_boxes()

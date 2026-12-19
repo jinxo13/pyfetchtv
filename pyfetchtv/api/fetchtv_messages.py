@@ -14,6 +14,7 @@ from pyfetchtv.api.fetchtv_messages_interface import FetchTvMessagesInterface
 from pyfetchtv.api.helpers.ws_message_handler import WsMessageHandler
 
 logger = logging.getLogger(__name__)
+KEPT_MESSAGES = 100  # the newest messages kept for messages (a burst of updates can hold dozens)
 
 
 class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
@@ -36,6 +37,7 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         self.__messages = []  # type: List[SubscriberMessage]
         self.__lock = threading.Lock()
         self.__sequence = itertools.count(1)
+        self.__published = itertools.count(1)  # numbers the messages published, so a reader can tell what it missed
 
     @property
     def messages(self) -> List[SubscriberMessage]:
@@ -57,10 +59,10 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
                            only_paired_settopbox=False, values=None):
         msg = self.__create_msg(to, msg_type, is_queueable, requires_settopbox, only_paired_settopbox, values)
         logger.info(f'{self.name} --> Sending {msg_type.name} message to {to}')
-        self.send_message(msg)
+        return self.send_message(msg)
 
     def send_ping(self, terminal_id: str):
-        self._call_send_message(terminal_id, MessageTypeOut.PING, only_paired_settopbox=True)
+        return self._call_send_message(terminal_id, MessageTypeOut.PING, only_paired_settopbox=True)
 
     def __create_msg(self, to: str, msg_type: MessageTypeOut, is_queueable=False, requires_settopbox=False,
                      only_paired_settopbox=False, values=None):
@@ -81,48 +83,49 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         return result
 
     def send_is_alive(self, terminal_id):
-        self._call_send_message(terminal_id, MessageTypeOut.ARE_YOU_ALIVE, is_queueable=True,
-                                only_paired_settopbox=True)
+        return self._call_send_message(terminal_id, MessageTypeOut.ARE_YOU_ALIVE, is_queueable=True,
+                                       only_paired_settopbox=True)
 
     def send_remote_key(self, terminal_id: str, key: RemoteKey):
-        self._call_send_message(terminal_id, MessageTypeOut.KEYEVENT, requires_settopbox=True,
-                                values={"keyName": str(key.value)})
+        sent = self._call_send_message(terminal_id, MessageTypeOut.KEYEVENT, requires_settopbox=True,
+                                       values={"keyName": str(key.value)})
         if key == RemoteKey.Stop:
             self.send_media_state(terminal_id)
+        return sent
 
     def send_keycode(self, terminal_id: str, key: str):
         if not key:
             raise ValueError('key must be a character')
-        self._call_send_message(terminal_id, MessageTypeOut.KEYCODE, requires_settopbox=True,
-                                values={"keyCode": ord(key[0])})
+        return self._call_send_message(terminal_id, MessageTypeOut.KEYCODE, requires_settopbox=True,
+                                       values={"keyCode": ord(key[0])})
 
     def play_channel(self, terminal_id: str, channel_id: str):
-        self._call_send_message(terminal_id, MessageTypeOut.PLAY_CHANNEL, requires_settopbox=True,
-                                values={"channelId": int(channel_id)})
+        return self._call_send_message(terminal_id, MessageTypeOut.PLAY_CHANNEL, requires_settopbox=True,
+                                       values={"channelId": int(channel_id)})
 
     def send_media_state(self, terminal_id: str):
-        self._call_send_message(terminal_id, MessageTypeOut.MEDIA_STATE, requires_settopbox=True)
+        return self._call_send_message(terminal_id, MessageTypeOut.MEDIA_STATE, requires_settopbox=True)
 
     def send_future_recordings(self, terminal_id: str):
-        self._call_send_message(terminal_id, MessageTypeOut.FUTURE_RECORDINGS_LIST, requires_settopbox=True)
+        return self._call_send_message(terminal_id, MessageTypeOut.FUTURE_RECORDINGS_LIST, requires_settopbox=True)
 
     def send_series_tag_list(self, terminal_id: str):
-        self._call_send_message(terminal_id, MessageTypeOut.SERIES_TAG_LIST, requires_settopbox=True)
+        return self._call_send_message(terminal_id, MessageTypeOut.SERIES_TAG_LIST, requires_settopbox=True)
 
     def send_delete_recordings(self, terminal_id: str, recording_ids: List[int]):
         recording_ids = list(recording_ids)
-        self._call_send_message(terminal_id,
-                                MessageTypeOut.PENDING_DELETE_RECORDINGS_BY_ID,
-                                requires_settopbox=True,
-                                values={
-                                    'recordingIds': recording_ids,
-                                    'startEventRequired': False,
-                                    'progressEventRequired': False,
-                                    'endEventRequired': False,
-                                    'data': {
-                                        'recordingIds': recording_ids
-                                    }
-                                })
+        return self._call_send_message(terminal_id,
+                                       MessageTypeOut.PENDING_DELETE_RECORDINGS_BY_ID,
+                                       requires_settopbox=True,
+                                       values={
+                                           'recordingIds': recording_ids,
+                                           'startEventRequired': False,
+                                           'progressEventRequired': False,
+                                           'endEventRequired': False,
+                                           'data': {
+                                               'recordingIds': recording_ids
+                                           }
+                                       })
 
     def __note_heard(self, terminal_id: str) -> None:
         """Notes that the box was heard from, and that it had been away if it was silent for longer than
@@ -186,13 +189,14 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
             return
         for msg in box.process_message_events(message):
             with self.__lock:
-                if len(self.__messages) > 10:
+                msg.sequence = next(self.__published)
+                if len(self.__messages) >= KEPT_MESSAGES:
                     self.__messages.pop(0)
                 self.__messages.append(msg)
             self.__fetchtv.publish_to_subscribers(msg)
 
     def record_program(self, terminal_id: str, params: RecordProgramParameters):
-        self._call_send_message(terminal_id, MessageTypeOut.RECORD_PROGRAM, requires_settopbox=True, values={
+        return self._call_send_message(terminal_id, MessageTypeOut.RECORD_PROGRAM, requires_settopbox=True, values={
             "channelId": params.channel_id,
             "programId": params.program_id,
             "epgProgramId": params.epg_program_id,
@@ -202,18 +206,18 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         })
 
     def cancel_recording(self, terminal_id: str, program_id: str):
-        self._call_send_message(terminal_id, MessageTypeOut.RECORD_PROGRAM_CANCEL, requires_settopbox=True, values={
+        return self._call_send_message(terminal_id, MessageTypeOut.RECORD_PROGRAM_CANCEL, requires_settopbox=True, values={
             "programId": program_id
         })
 
     def cancel_series(self, terminal_id: str, program_id: str, series_link: str):
-        self._call_send_message(terminal_id, MessageTypeOut.DISABLE_SERIES_TAG, requires_settopbox=True, values={
+        return self._call_send_message(terminal_id, MessageTypeOut.DISABLE_SERIES_TAG, requires_settopbox=True, values={
             "programId": program_id,
             "seriesLinkId": series_link
         })
 
     def record_series(self, terminal_id: str, params: RecordSeriesParameters):
-        self._call_send_message(terminal_id, MessageTypeOut.ENABLE_SERIES_TAG, requires_settopbox=True, values={
+        return self._call_send_message(terminal_id, MessageTypeOut.ENABLE_SERIES_TAG, requires_settopbox=True, values={
             "seriesLink": params.series_link,
             "channelId": params.channel_id,
             "epgProgramId": params.epg_program_id,

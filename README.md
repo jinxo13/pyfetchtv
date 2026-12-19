@@ -187,3 +187,23 @@ recording_ids = [rec.id for rec in box.recordings.items.values()
 box.delete_recordings(recording_ids)
 time.sleep(CMD_DELAY)
 ```
+
+## Dropped connections
+
+The message connection to Fetch drops from time to time and reconnects by itself, usually within seconds.
+What happens meanwhile:
+
+- A command sent while the connection is down is not sent, and not sent later either. Each command
+  (`record_program`, `cancel_recording`, `delete_recordings`, `send_key`, ...) returns `False` when that happens,
+  so an app can say so at once. `True` means only that the message left: a connection that has failed unnoticed
+  can still lose it. Confirm a change from the box's messages or from `box.recordings`, not from the return value.
+- What the box reports while the connection is down is lost. After every reconnect pyfetchtv asks each box for
+  its whole state. The box object stays the same (`get_box` returns the object it always did, and its
+  `recordings` lists and dicts are updated in place), and what changed since the last state is published to
+  subscribers as the messages the box would have sent: `RECORD_PROGRAM_STOP`, `RECORD_PROGRAM_CANCEL`,
+  `RECORD_PROGRAM_SUCCESS`, `RECORD_PROGRAM_START`, `RECORDINGS_DELETE`, `RECORDINGS_UPDATE` (a recording made
+  entirely while away), `SERIES_ADDED` and `SERIES_CANCELLED`, followed by `BOX_FOUND`. A cancel the box carried
+  out while the connection was down therefore still arrives as a `RECORD_PROGRAM_CANCEL`.
+- Every published message has a `sequence` number, one more than the message before it. `client.messages` keeps
+  the newest 100, so a reader that remembers the last number it saw can tell when it has missed some and should
+  read the whole state again.

@@ -367,3 +367,108 @@ class CommandTests(unittest.TestCase):
         series = RecordSeriesParameters("S1", "10", "p1", "e1")
         self.box.record_series(series)
         self.handler.record_series.assert_called_with(self.tid, series)
+
+
+def box_state(items=(), future=(), active=(), series=(), **extra):
+    """The box's whole state (I_AM_ALIVE data) with these recordings, scheduled recordings and series"""
+    json = fixtures.box_json()
+    json.update(recordings=list(items), currentFutureRecordings=list(future), activeRecordings=list(active),
+                seriesTagList=list(series), **extra)
+    return json
+
+
+class BoxStateTests(unittest.TestCase):
+    """I_AM_ALIVE, which the box sends after a reconnect: taken in place, with what changed reported as events"""
+
+    def setUp(self):
+        self.box = FetchTvBox(MagicMock(), box_state(
+            items=[recording_json(1, 7), recording_json(2, 8), recording_json(3, 9, "Running")],
+            future=[recording_json(3, 9, "Running"), recording_json(4, 10, "Later"), recording_json(8, 14, "Soon")],
+            active=[3], series=[series_json("S1")]))
+
+    def refresh(self, state):
+        return self.box.process_message_events(envelope("I_AM_ALIVE", state))
+
+    def test_the_same_state_reports_only_that_the_box_was_found(self):
+        events = self.refresh(box_state(
+            items=[recording_json(1, 7), recording_json(2, 8), recording_json(3, 9, "Running")],
+            future=[recording_json(3, 9, "Running"), recording_json(4, 10, "Later"), recording_json(8, 14, "Soon")],
+            active=["3"], series=[series_json("S1")]))
+        self.assertEqual([(e.group, e.command) for e in events], [(MessageType.BOX, MessageTypeIn.BOX_FOUND)])
+
+    def test_the_state_is_taken_in_place(self):
+        recordings = self.box.recordings
+        items, future, active, series = recordings.items, recordings.future, recordings.active, recordings.series
+        channels = self.box.dvb_channels
+        state = box_state(items=[recording_json(5, 11)], future=[recording_json(6, 12)], active=[6],
+                          series=[series_json("S2")])
+        state["sysInfo"]["label"] = "Bedroom"
+        state["dvbChannels"] = [fixtures.channel_json("12", 502, "Nine")]
+        self.refresh(state)
+        self.assertIs(self.box.recordings, recordings)
+        self.assertIs(recordings.items, items)
+        self.assertIs(recordings.future, future)
+        self.assertIs(recordings.active, active)
+        self.assertIs(recordings.series, series)
+        self.assertIs(self.box.dvb_channels, channels)
+        self.assertEqual((list(items), list(future), active, [s.series_link for s in series]), ([5], [6], [6], ["S2"]))
+        self.assertEqual((self.box.label, list(channels)), ("Bedroom", ["12"]))
+
+    def test_what_changed_while_away_is_reported_as_the_box_would_have(self):
+        events = self.refresh(box_state(
+            items=[recording_json(1, 7, pendingDelete=True),  # 2 deleted, 1 waiting to be deleted
+                   recording_json(3, 9, "Running"),  # 3 stopped
+                   recording_json(8, 14, "Soon"),  # 8 started and ended while away
+                   recording_json(7, 13, "Whole")],  # 7 recorded entirely while away
+            future=[recording_json(5, 11, "Booked"), recording_json(6, 12, "Started")],  # 4 cancelled
+            active=[6], series=[series_json("S2")]))
+        self.assertEqual([(e.command, _ids(e.message)) for e in events], [
+            (MessageTypeIn.RECORDINGS_DELETE, [1, 2]),
+            (MessageTypeIn.RECORD_PROGRAM_STOP, 3),
+            (MessageTypeIn.RECORD_PROGRAM_CANCEL, 4),
+            (MessageTypeIn.RECORD_PROGRAM_STOP, 8),
+            (MessageTypeIn.RECORD_PROGRAM_SUCCESS, 5),
+            (MessageTypeIn.RECORD_PROGRAM_SUCCESS, 6),
+            (MessageTypeIn.RECORD_PROGRAM_START, 6),
+            (MessageTypeIn.RECORDINGS_UPDATE, 7),
+            (MessageTypeIn.SERIES_ADDED, "S2"),
+            (MessageTypeIn.SERIES_CANCELLED, "S1"),
+            (MessageTypeIn.BOX_FOUND, None),
+        ])
+        self.assertEqual([e.group for e in events[:8]], [MessageType.RECORDINGS] + [MessageType.RECORDING] * 7)
+        stop = events[1].message
+        self.assertEqual((stop["name"], stop["program_id"]), ("Running", 99))
+
+    def test_a_running_recording_unknown_to_the_lists_is_reported_by_id(self):
+        events = self.refresh(box_state(active=[42]))
+        start = next(e for e in events if e.command == MessageTypeIn.RECORD_PROGRAM_START)
+        self.assertEqual(start.message, {"id": 42})
+
+    def test_process_message_returns_box_found(self):
+        result = self.box.process_message(envelope("I_AM_ALIVE", box_state()))
+        self.assertEqual(result.command, MessageTypeIn.BOX_FOUND)
+
+
+class CommandResultTests(unittest.TestCase):
+    def test_commands_say_whether_they_were_sent(self):
+        handler = MagicMock()
+        box = FetchTvBox(handler, fixtures.box_json())
+        params = RecordProgramParameters("10", "e1", "p1")
+        series = RecordSeriesParameters("S1", "10", "e1", "p1")
+        calls = [(box.record_program, (params,)), (box.cancel_recording, ("p1",)),
+                 (box.delete_recordings, ([1],)), (box.record_series, (series,)),
+                 (box.cancel_series, ("p1", "S1")), (box.play_channel, ("10",)), (box.send_key, (RemoteKey.Record,))]
+        for sent in (True, False):
+            handler.reset_mock(return_value=True)
+            for name in ("record_program", "cancel_recording", "send_delete_recordings", "record_series",
+                         "cancel_series", "play_channel", "send_remote_key"):
+                getattr(handler, name).return_value = sent
+            for call, args in calls:
+                self.assertIs(call(*args), sent, call.__name__)
+            self.assertIs(box.record_channel("10"), sent)
+
+
+def _ids(message):
+    if isinstance(message, list):
+        return [item["id"] for item in message]
+    return message.get("id") or message.get("series_link") or None
