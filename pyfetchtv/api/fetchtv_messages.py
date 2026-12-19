@@ -2,6 +2,7 @@ import itertools
 import json
 import logging
 import threading
+import time
 from datetime import datetime
 from typing import List
 
@@ -25,6 +26,12 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
         super().__init__(name, ping_sec)
         self.__fetchtv = fetchtv
         self.__last_receive_time = None
+        # A box that has said nothing for longer than this (two pings missed) has been away, for example while it
+        # restarted: when it answers again, it is asked for its whole state, as what is held may be stale
+        self.silent_after_sec = 2 * ping_sec + 15
+        self._clock = time.monotonic
+        self.__heard = {}  # terminal id -> when it last sent anything (self._clock)
+        self.__away = set()  # terminal ids silent for that long since their last PONG
         self.__messages = []  # type: List[SubscriberMessage]
         self.__lock = threading.Lock()
         self.__sequence = itertools.count(1)
@@ -116,6 +123,16 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
                                     }
                                 })
 
+    def __note_heard(self, terminal_id: str) -> None:
+        """Notes that the box was heard from, and that it had been away if it was silent for longer than
+        silent_after_sec. It counts as away until its next PONG: a box restarting sends NOW_PLAYING minutes before
+        it answers anything."""
+        now = self._clock()
+        last = self.__heard.get(terminal_id)
+        self.__heard[terminal_id] = now
+        if last is not None and now - last > self.silent_after_sec:
+            self.__away.add(terminal_id)
+
     def on_open(self):
         logger.info(f'{self.name} --> Connected to FetchTV Web Socket')
 
@@ -140,10 +157,14 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
             logger.warning(f"{self.name} --> Ignoring {msg_type} message without a sender")
             return
         logger.info(f"{self.name} --> Received {msg_type} from {terminal_id}.")
+        self.__note_heard(terminal_id)
         if msg_type == 'I_AM_ALIVE':
             self.__fetchtv.set_box(terminal_id, message['message']['data'])
         box = self.__fetchtv.get_box(terminal_id)
-        if msg_type == 'PONG' and not box:
+        if msg_type == 'PONG' and (not box or terminal_id in self.__away):
+            if box:
+                logger.info(f"{self.name} --> {terminal_id} answers again after a silence: asking for its state")
+            self.__away.discard(terminal_id)
             self.send_is_alive(terminal_id)
         if not box:
             return

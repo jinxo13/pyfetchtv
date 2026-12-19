@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 (2026-12-19)
+
+### Fixed
+- `FetchTvMessageHandler` now asks a box it already knows for its whole state (`ARE_YOU_ALIVE`) when the box
+  answers a `PING` again after being silent for longer than `silent_after_sec` (two ping intervals plus 15 s),
+  such as after a restart; before, the box's state (standby, recordings) stayed stale until it reported a change.
+  The box counts as away until its next `PONG`, as a restarting box sends `NOW_PLAYING` before it answers pings.
+
 ## 0.7.0 (2026-12-19)
 
 ### Changed
