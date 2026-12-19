@@ -128,6 +128,13 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual((series.channel_name, series.channel_number, series.episodes_to_keep, series.seasons,
                           series.pinned), ("ABC", 20, 2, 1, True))
 
+    def test_recordings_without_an_id_are_left_out(self):
+        # the box has sent one; kept under None it broke apps that read every recording's id
+        recordings = Recordings(self.box, {"recordings": [{"id": 1}, {"id": None}, {"name": "no id"}, "junk"],
+                                           "currentFutureRecordings": [{"id": None}, {"id": 2}]})
+        self.assertEqual(list(recordings.items), [1])
+        self.assertEqual(list(recordings.future), [2])
+
     def test_recordings_without_optional_lists(self):
         recordings = Recordings(self.box, {"activeRecordings": [1]})
         self.assertEqual(recordings.items, {})

@@ -146,6 +146,46 @@ class ReceiveTests(unittest.TestCase):
         self.assertEqual(self.handler.send_message.call_args.args[0]["message"]["type"], "ARE_YOU_ALIVE")
         self.fetchtv.publish_to_subscribers.assert_not_called()
 
+    def asked_if_alive(self):
+        return [c.args[0]["message"]["type"] for c in self.handler.send_message.call_args_list].count("ARE_YOU_ALIVE")
+
+    def test_a_known_box_answering_again_after_a_silence_is_asked_for_its_state(self):
+        # it restarted: what is held about it (standby, recordings) may be stale
+        now = [1000.0]
+        self.handler._clock = lambda: now[0]
+        self.receive(envelope("PONG"))
+        now[0] += self.handler.silent_after_sec  # pings answered on time: nothing to ask
+        self.receive(envelope("PONG"))
+        self.assertEqual(self.asked_if_alive(), 0)
+        now[0] += self.handler.silent_after_sec + 1  # silent for longer: it has been away
+        self.receive(envelope("PONG"))
+        self.assertEqual(self.asked_if_alive(), 1)
+        now[0] += 30
+        self.receive(envelope("PONG"))
+        self.assertEqual(self.asked_if_alive(), 1, "asked once, not at every answer")
+
+    def test_the_silence_is_counted_for_each_box(self):
+        now = [1000.0]
+        self.handler._clock = lambda: now[0]
+        self.receive(envelope("PONG"))
+        now[0] += self.handler.silent_after_sec + 1
+        self.receive({**envelope("PONG"), "sender": "another|box"})
+        self.assertEqual(self.asked_if_alive(), 0, "a box first heard now has not been away")
+
+    def test_only_a_pong_after_a_silence_asks(self):
+        now = [1000.0]
+        self.handler._clock = lambda: now[0]
+        self.receive(envelope("PAUSED"))
+        now[0] += self.handler.silent_after_sec + 1
+        self.receive(envelope("NOW_PLAYING"))
+        self.assertEqual(self.asked_if_alive(), 0, "a box restarting sends NOW_PLAYING before it answers anything")
+        now[0] += 30
+        self.receive(envelope("PONG"))
+        self.assertEqual(self.asked_if_alive(), 1, "its first PONG after that asks, though NOW_PLAYING came between")
+
+    def test_the_silence_allowed_follows_the_ping_interval(self):
+        self.assertEqual(FetchTvMessageHandler("test", MagicMock(), ping_sec=30).silent_after_sec, 75)
+
     def test_message_from_an_unknown_box_is_ignored(self):
         self.fetchtv.get_box.return_value = None
         self.receive(envelope("PAUSED"))
