@@ -1,6 +1,5 @@
 import threading
 from datetime import datetime, timedelta
-from fuzzy_match import algorithims
 
 import requests
 import logging
@@ -16,6 +15,7 @@ from pyfetchtv.api.json_objects.channel import Channel
 from pyfetchtv.api.json_objects.epg import Program
 from pyfetchtv.api.json_objects.epg_channel import EpgChannel
 from pyfetchtv.api.json_objects.epg_region import EpgRegion
+from pyfetchtv.api.helpers.similarity import trigram_similarity
 
 STANDARD_HEADERS = {
     "Accept": "application/json",
@@ -175,8 +175,8 @@ class FetchTV(FetchTvInterface):
 
     @staticmethod
     def __match_score(program: Program, name: str) -> float:
-        return max(algorithims.trigram(program.title or '', name),
-                   algorithims.trigram(program.episode_title or '', name))
+        return max(trigram_similarity(program.title or '', name),
+                   trigram_similarity(program.episode_title or '', name))
 
     @staticmethod
     def __add_match(results: dict, epg_channel: str, program: Program, match: float):

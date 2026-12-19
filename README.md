@@ -1,5 +1,9 @@
 # pyfetchtv
 
+An unofficial Python client for Fetch TV set-top boxes. **Not affiliated with, endorsed by or supported by Fetch
+TV.** It uses the same unpublished service as Fetch's own apps, which may change at any time without notice, and
+it needs your own Fetch account (activation code and PIN). Use it at your own risk.
+
 Requires **Python 3.12 or newer**.
 
 ## Description

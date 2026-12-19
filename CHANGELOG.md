@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.2 (2026-12-19)
+
+### Changed
+- No longer depends on `fuzzy-match` or `numpy`: programme search scores names with a built-in trigram similarity
+  (`pyfetchtv.api.helpers.similarity`) that gives the same scores. Installs are much smaller.
+- The readme says plainly that this is an unofficial client, not affiliated with Fetch TV.
+- Package metadata for PyPI: a description, keywords, classifiers, changelog and issue links, and the licence as
+  an SPDX expression (the old form is deprecated in setuptools).
+
+### Fixed
+- Searching with a name that has no words in it no longer fails (the old score was `None` for two empty texts).
+
 ## 0.7.1 (2026-12-19)
 
 ### Fixed
