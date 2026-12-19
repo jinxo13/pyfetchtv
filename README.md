@@ -79,9 +79,8 @@ coverage run --branch --source=pyfetchtv --omit="*/tests/*" -m unittest discover
 coverage report -m
 ```
 
-Live tests require `ACTIVATION_CODE` and `PIN` in the environment or in
-`.env` in the repository root (or `pyfetchtv/tests/.env`). To opt in for one run on Linux or macOS, use
-`FETCHTV_LIVE_TESTS=1 python -m unittest discover`.
+The repository holds only these offline tests. Tests and scripts run against a real account or box, to explore
+its behaviour, are kept out of it.
 
 ## Playback and recording controls
 
