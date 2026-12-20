@@ -215,6 +215,34 @@ class ReceiveTests(unittest.TestCase):
         self.handler.send_message.assert_not_called()
         self.fetchtv.publish_to_subscribers.assert_not_called()
 
+    def test_empty_message_frames_count_as_traffic_without_publishing(self):
+        frame = {"sender": "other-client", "message": {"frag": "MESSAGE", "description": "", "data": []}}
+        with self.assertNoLogs(fetchtv_messages.logger, "WARNING"):
+            for _ in range(3):
+                self.receive(frame)
+        self.assertIsNotNone(self.handler.last_received)
+        self.assertEqual(self.handler.messages, [])
+        self.fetchtv.get_box.assert_not_called()
+        self.fetchtv.publish_to_subscribers.assert_not_called()
+        self.handler.send_message.assert_not_called()
+
+    def test_unexpected_message_frames_still_warn(self):
+        for content in (
+            {"frag": "MESSAGE", "description": "", "data": [1]},
+            {"frag": "MESSAGE", "description": "notice", "data": []},
+            {"frag": "MESSAGE", "description": ""},
+            {"frag": "MESSAGE", "description": "", "data": [], "extra": True},
+        ):
+            with self.subTest(content=content), self.assertLogs(fetchtv_messages.logger, "WARNING") as logs:
+                self.receive({"sender": TID, "message": content})
+                self.assertIn("unknown message", logs.output[0])
+        self.fetchtv.publish_to_subscribers.assert_not_called()
+
+    def test_typed_message_with_empty_data_is_processed(self):
+        self.receive(envelope("PAUSED", [], frag="MESSAGE", description=""))
+        self.box.process_message_events.assert_called_once()
+        self.fetchtv.publish_to_subscribers.assert_called_once()
+
     def test_messages_without_a_type(self):
         with self.assertLogs("pyfetchtv.api.fetchtv_messages", "WARNING") as logs:
             self.receive({"sender": TID, "message": {"frag": "SOMETHING"}})

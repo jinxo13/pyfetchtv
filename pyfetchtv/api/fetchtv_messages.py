@@ -158,6 +158,13 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
     def on_error(self, error: str):
         logger.info(f"{self.name} --> {error}")
 
+    def __handle_untyped(self, content):
+        # Other clients connecting to the account can produce these empty frames.
+        if content == {'frag': 'MESSAGE', 'description': '', 'data': []}:
+            return
+        if content.get('frag') != 'SUBSCRIPTIONS_INITIALISED':
+            logger.warning(f"{self.name} --> Received unknown message:\n{content}")
+
     def on_message(self, message):
         self.__last_receive_time = datetime.now()
         try:
@@ -167,8 +174,7 @@ class FetchTvMessageHandler(WsMessageHandler, FetchTvMessagesInterface):
             logger.warning(f"{self.name} --> Ignoring malformed message: {str(message)[:200]}")
             return
         if 'type' not in content:
-            if content.get('frag') not in ['SUBSCRIPTIONS_INITIALISED']:
-                logger.warning(f"{self.name} --> Received unknown message:\n{content}")
+            self.__handle_untyped(content)
             return
         msg_type = content['type']
         terminal_id = message.get('sender')

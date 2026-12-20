@@ -196,7 +196,13 @@ class FetchTV(FetchTvInterface):
 
     @property
     def is_connected(self) -> bool:
+        """Whether the login session is active, including during WebSocket retries."""
         return self.__connected
+
+    @property
+    def is_socket_connected(self) -> bool:
+        """Whether this session's message socket is currently open."""
+        return self.__connected and self.__message_handler.is_connected
 
     @property
     def account(self) -> Account:

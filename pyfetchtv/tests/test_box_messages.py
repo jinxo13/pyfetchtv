@@ -52,6 +52,15 @@ class ProcessMessageTests(unittest.TestCase):
         result = self.process(envelope("NOW_PLAYING", playing))
         self.assertEqual(result.command, MessageTypeIn.PLAYING)
 
+    def test_rewind_and_unknown_states_do_not_break_box_or_events(self):
+        for raw, expected in (("REWIND", "REWIND"), ("NEW_MODE", "UNKNOWN"), (None, "UNKNOWN"), ("LIVE", "LIVE")):
+            with self.subTest(raw=raw):
+                media = {"playbackType": "DVB", "channelId": "11", "playBackState": raw}
+                result = self.process(envelope("MEDIA_STATE", {"currentPlaybackMedia": media}))
+                self.assertEqual(result.message["play_state"], expected)
+                self.assertEqual(self.box.to_dict()["state"]["play_state"], expected)
+                self.assertEqual(self.box.state.channel_id, "11")
+
     def test_pause_and_unpause(self):
         result = self.process(envelope("PAUSED"))
         self.assertEqual(result.message["play_state"], "PAUSED")

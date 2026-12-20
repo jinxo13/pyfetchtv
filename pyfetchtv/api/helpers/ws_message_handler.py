@@ -24,7 +24,7 @@ class WsMessageHandler(ABC):
         self.__connected = False
         self.__name = name
         self.__keep_alive = Thread(target=self._keep_alive, daemon=True)
-        self.__message_socket_thread = Thread(target=self.__start, daemon=True)
+        self.__message_socket_thread = Thread(daemon=True)
         self.__message_socket = None  # type: Optional[websocket.WebSocketApp]
         self.__ping_sec = ping_sec
         self.__stop = threading.Event()
@@ -65,10 +65,11 @@ class WsMessageHandler(ABC):
 
     def _keep_alive(self):
         # Ping every ping_sec, until closed. A failing ping must not end the loop.
-        while self.__connected:
+        while not self.__stop.is_set():
             try:
-                self.keep_alive()
-                self._check_receiving()
+                if self.__connected:
+                    self.keep_alive()
+                    self._check_receiving()
             except Exception:
                 logger.error(f"{self.name} --> Keep alive failed", exc_info=True)
             if self.__stop.wait(self.__ping_sec):
@@ -106,15 +107,24 @@ class WsMessageHandler(ABC):
             if self.__message_socket_thread.is_alive():
                 logger.warning(f"{self.name} --> Already connected, ignoring connect request")
                 return
+            self.__attempts = 0
             self.__url = url
             self.__headers = headers
             self.__cookie = cookie
             self.__stop.clear()
-            self.__message_socket = self.__new_socket()
-            self.__message_socket_thread = Thread(target=self.__start, daemon=True)
-            self.__message_socket_thread.start()
+            self.__start_socket()
+
+    def __start_socket(self):
+        self.__message_socket = self.__new_socket()
+        self.__message_socket_thread = Thread(target=self.__message_socket.run_forever, daemon=True)
+        self.__message_socket_thread.start()
+
+    def __current(self, ws):
+        return ws is self.__message_socket and not self.__stop.is_set()
 
     def __on_message(self, ws, message):
+        if not self.__current(ws) or not self.__connected:
+            return
         self.__last_received = self._clock()
         self.__silence_allowed = self.receive_timeout_sec
         try:
@@ -122,10 +132,9 @@ class WsMessageHandler(ABC):
         except Exception:
             logger.error('Unexpected error calling on_message', exc_info=True)
 
-    def __start(self):
-        self.__message_socket.run_forever()
-
     def __on_open(self, ws):
+        if not self.__current(ws):
+            return
         self.__connected = True
         self.__attempts = 0
         self.__last_received = self._clock()  # the silence is counted from here
@@ -139,6 +148,8 @@ class WsMessageHandler(ABC):
             logger.error('Unexpected error calling on_open', exc_info=True)
 
     def __on_error(self, ws, error):
+        if not self.__current(ws):
+            return
         try:
             self.on_error(error)
         except Exception:
@@ -148,7 +159,8 @@ class WsMessageHandler(ABC):
         logger.info(f"{self.name} --> Web socket closed ({status_code}) {message or ''}")
         # Reconnect when the current socket closes (also when an attempt to connect fails), not on close(), and not
         # for a socket already replaced. This runs on the socket's thread, which the reconnect waits for: use another.
-        if self.__connected and not self.__stop.is_set() and ws is self.__message_socket:
+        if self.__current(ws):
+            self.__connected = False
             Thread(target=self.__reconnect_after, args=(ws, self._reconnect_delay()), daemon=True).start()
 
     def _reconnect_delay(self) -> float:
@@ -168,7 +180,9 @@ class WsMessageHandler(ABC):
             if failed is not self.__message_socket:
                 return  # replaced already
             logger.info(f"{self.name} --> Trying to reconnect websocket....")
-            self.__attempts += 1
+            self.__connected = False
+            if self._reconnect_delay() < self.RECONNECT_MAX_SEC:
+                self.__attempts += 1
             self.__message_socket = None  # its close is not one to reconnect for
             try:
                 # cleanup old connection
@@ -178,9 +192,8 @@ class WsMessageHandler(ABC):
                 logger.info(f"{self.name} --> Closing the old socket failed", exc_info=True)
             if self.__message_socket_thread is not threading.current_thread():
                 self.__message_socket_thread.join(5)
-            self.__message_socket = self.__new_socket()
-            self.__message_socket_thread = Thread(target=self.__start, daemon=True)
-            self.__message_socket_thread.start()
+            if not self.__stop.is_set():
+                self.__start_socket()
 
     def send_message(self, message: dict):
         """

@@ -1,9 +1,12 @@
+import json
 import threading
 import unittest
 from unittest.mock import patch
 
 import websocket
 
+from pyfetchtv.api.fetchtv import FetchTV
+from pyfetchtv.tests import fixtures
 from pyfetchtv.api.helpers import ws_message_handler
 from pyfetchtv.api.helpers.ws_message_handler import WsMessageHandler
 
@@ -100,11 +103,11 @@ class WsHandlerTests(unittest.TestCase):
 
     def test_messages_are_passed_on_and_callback_errors_are_contained(self):
         sock = self.connect()
+        self.open(sock)
         sock.callbacks["on_message"](sock, "hello")
         self.assertEqual(self.handler.messages, ["hello"])
         sock.callbacks["on_error"](sock, "oops")
         self.assertEqual(self.handler.errors, ["oops"])
-        sock.callbacks["on_close"](sock, 1000, "bye")  # only logs
         self.handler.fail_callbacks = True
         with self.assertLogs(ws_message_handler.logger, "ERROR") as logs:
             sock.callbacks["on_message"](sock, "x")
@@ -126,7 +129,7 @@ class WsHandlerTests(unittest.TestCase):
         self.addCleanup(handler.close)
         handler.connect("wss://example.invalid")
         with self.assertLogs(ws_message_handler.logger, "ERROR"):
-            FakeSocket.instances[-1].callbacks["on_open"](None)
+            FakeSocket.instances[-1].callbacks["on_open"](FakeSocket.instances[-1])
             self.wait_for_pings(handler, 3)
         self.assertGreaterEqual(handler.pings, 3)
         self.assertTrue(handler.is_connected)
@@ -237,11 +240,45 @@ class WsHandlerTests(unittest.TestCase):
         self.assertIn("Trying to reconnect", "\n".join(logs.output))
         self.assertTrue(FakeSocket.instances[1].started.wait(WAIT))
 
-    def test_no_reconnect_for_a_socket_that_never_opened_before_the_first_open(self):
+    def test_initial_failure_retries_until_open(self):
         self.quick()
         sock = self.connect()
-        sock.callbacks["on_close"](sock, None, None)  # connect() failed: the caller sees is_connected False
-        self.assertEqual(self.wait_for_sockets(2, tries=20), 1)  # the reconnect would come in 10 ms
+        for count in (2, 3):
+            sock.callbacks["on_close"](sock, None, None)
+            self.assertEqual(self.wait_for_sockets(count), count)
+            sock = FakeSocket.instances[-1]
+            self.assertTrue(sock.started.wait(WAIT))
+            self.assertFalse(self.handler.is_connected)
+            self.assertEqual(sock.callbacks["cookie"], "auth=1")
+        self.open(sock)
+        self.assertTrue(self.handler.is_connected)
+        self.assertEqual(self.handler._reconnect_delay(), 0.01)
+
+    def test_replaced_socket_callbacks_are_ignored(self):
+        old = self.connect()
+        self.open(old)
+        self.handler._WsMessageHandler__reconnect(old)
+        old.callbacks["on_open"](old)
+        self.assertFalse(self.handler.is_connected)
+        current = FakeSocket.instances[-1]
+        self.open(current)
+        old.callbacks["on_message"](old, "stale")
+        old.callbacks["on_error"](old, "late")
+        current.callbacks["on_message"](current, "fresh")
+        self.assertEqual(self.handler.messages, ["fresh"])
+        self.assertEqual(self.handler.errors, [])
+        self.handler.close()
+        current.callbacks["on_open"](current)
+        current.callbacks["on_message"](current, "after close")
+        self.assertFalse(self.handler.is_connected)
+        self.assertEqual(self.handler.messages, ["fresh"])
+
+    def test_close_cancels_pending_initial_retry(self):
+        sock = self.connect()
+        self.handler.RECONNECT_FIRST_SEC = 0.1
+        sock.callbacks["on_close"](sock, None, None)
+        self.handler.close()
+        self.assertEqual(self.wait_for_sockets(2, tries=20), 1)
 
     def test_no_reconnect_when_closed_on_purpose(self):
         self.quick()
@@ -332,6 +369,16 @@ class ReceiveWatchdogTests(unittest.TestCase):
         self.assertIn("Nothing received for 76 s", logs.output[0])
         self.assertTrue(self.sock.closed.is_set())
 
+    def test_stale_traffic_does_not_postpone_the_watchdog(self):
+        self.handler._WsMessageHandler__reconnect(self.sock)
+        current = FakeSocket.instances[-1]
+        current.callbacks["on_open"](current)
+        self.now[0] += 70
+        self.sock.callbacks["on_message"](self.sock, "late ping")
+        self.now[0] += 6
+        with self.assertLogs(ws_message_handler.logger, "WARNING"):
+            self.assertEqual(self.check(), 3)
+
     def test_anything_received_counts(self):
         self.now[0] += 70
         self.sock.callbacks["on_message"](self.sock, "another client's ping")
@@ -361,6 +408,8 @@ class ReceiveWatchdogTests(unittest.TestCase):
             self.now[0] += 10_000
             with self.assertLogs(ws_message_handler.logger, "WARNING"):
                 self.handler._check_receiving()
+            latest = FakeSocket.instances[-1]
+            latest.callbacks["on_open"](latest)
         self.now[0] += 900
         count = len(FakeSocket.instances)
         self.assertEqual(self.check(), count)
@@ -390,3 +439,80 @@ class ReceiveWatchdogTests(unittest.TestCase):
                     break
                 pause.wait(0.01)
         self.assertGreater(len(FakeSocket.instances), before + 1)
+
+
+@patch.object(ws_message_handler.websocket, "WebSocketApp", FakeSocket)
+class TwoClientTests(unittest.TestCase):
+    def setUp(self):
+        FakeSocket.instances = []
+        for method in ("_FetchTV__update_epg_periodic", "_FetchTV__update_epg_async"):
+            self.enterContext(patch.object(FetchTV, method))
+
+    def connect_client(self, device):
+        client = self.enterContext(FetchTV(device_id=device))
+        session = client._FetchTV__session
+        session.cookies.set("auth", device)
+        with patch.object(session, "request") as request:
+            request.return_value.status_code = 200
+            request.return_value.json.return_value = {"terminals": [], "__meta__": {"error": None}}
+            self.assertTrue(client.login("same-account", "test"))
+            self.assertEqual(request.call_args.kwargs["headers"]["X-FTV-DeviceID"], device)
+        sock = FakeSocket.instances[-1]
+        self.assertTrue(sock.started.wait(WAIT))
+        self.assertTrue(client.is_connected)
+        self.assertFalse(client.is_socket_connected)
+        self.assertEqual(sock.callbacks["cookie"], "auth=" + device)
+        sock.callbacks["on_open"](sock)
+        self.assertTrue(client.is_socket_connected)
+        return client, sock
+
+    def test_same_box_independent_connections(self):
+        first, a = self.connect_client("first")
+        second, b = self.connect_client("second")
+        tid = fixtures.TERMINAL_ID
+        alive = json.dumps(fixtures.envelope("I_AM_ALIVE", fixtures.box_json()))
+        a.callbacks["on_message"](a, alive)
+        self.assertIsNone(second.get_box(tid))
+        self.assertEqual(second.messages, [])
+        b.callbacks["on_message"](b, alive)
+        self.assertIsNot(first.get_box(tid), second.get_box(tid))
+        self.assertEqual(first.messages[0].sequence, 1)
+        self.assertEqual(second.messages[0].sequence, 1)
+
+        self.assertTrue(first.get_box(tid).play_channel("10"))
+        self.assertEqual(json.loads(a.sent[-1])["message"]["channelId"], 10)
+        self.assertEqual(b.sent, [])
+        first.close()
+        self.assertTrue(a.closed.is_set())
+        self.assertFalse(b.closed.is_set())
+        self.assertTrue(second.is_connected)
+        self.assertTrue(second.get_box(tid).play_channel("11"))
+        self.assertEqual(json.loads(b.sent[-1])["message"]["channelId"], 11)
+        self.assertEqual(len(a.sent), 1)
+
+    def test_send_failure_reconnects_only_the_affected_client(self):
+        first, a = self.connect_client("first")
+        second, b = self.connect_client("second")
+        alive = json.dumps(fixtures.envelope("I_AM_ALIVE", fixtures.box_json()))
+        for sock in (a, b):
+            sock.callbacks["on_message"](sock, alive)
+        box = first.get_box(fixtures.TERMINAL_ID)
+        a.send_error = websocket.WebSocketConnectionClosedException("closed")
+        with self.assertLogs(ws_message_handler.logger, "ERROR"):
+            self.assertFalse(box.play_channel("10"))
+        self.assertTrue(a.closed.is_set())
+        self.assertTrue(first.is_connected)
+        self.assertFalse(first.is_socket_connected)
+        self.assertTrue(second.is_socket_connected)
+        self.assertEqual(len(FakeSocket.instances), 3)
+        replacement = FakeSocket.instances[-1]
+        self.assertTrue(replacement.started.wait(WAIT))
+        self.assertEqual(replacement.callbacks["cookie"], "auth=first")
+        self.assertFalse(b.closed.is_set())
+        self.assertTrue(second.get_box(fixtures.TERMINAL_ID).play_channel("11"))
+        replacement.callbacks["on_open"](replacement)
+        self.assertTrue(first.is_socket_connected)
+        self.assertEqual(replacement.sent, [])
+        self.assertTrue(box.play_channel("12"))
+        self.assertEqual(json.loads(replacement.sent[-1])["message"]["channelId"], 12)
+        self.assertEqual(json.loads(b.sent[-1])["message"]["channelId"], 11)

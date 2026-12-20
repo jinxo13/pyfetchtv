@@ -45,6 +45,8 @@ class PlayState(Enum):
     LIVE = 'LIVE'
     PLAYING = 'PLAYING'
     IDLE = 'IDLE'
+    REWIND = 'REWIND'
+    UNKNOWN = 'UNKNOWN'
 
 
 class State(JsonObject):
@@ -67,9 +69,14 @@ class State(JsonObject):
 
     @property
     def play_state(self) -> PlayState:
-        if self.__play_state == 'UNPAUSED':
+        value = self.__play_state
+        if value == 'UNPAUSED':
             return PlayState.PLAYING
-        return PlayState(self.__play_state)
+        try:
+            return PlayState(value)
+        except ValueError:
+            # New firmware states must not break serialisation of the whole box.
+            return PlayState.UNKNOWN
 
 
 class SetTopBox(JsonObject):

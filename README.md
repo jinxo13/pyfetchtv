@@ -37,9 +37,20 @@ python -m pip install pyfetchtv
 
 Or from a checkout, from the repository root: `python -m pip install .`
 
+## Set up a client ID
+
+Give each client on the same Fetch account its own ID. Clients that share an ID can disconnect
+each other. Generate an ID once per client and save it in that client's configuration as
+`FETCHTV_CLIENT_ID`. Reuse it across restarts.
+
+```sh
+python -c "from pyfetchtv.api.fetchtv import new_device_id; print(new_device_id())"
+```
+
 ## List your boxes
 
-Set the `ACTIVATION_CODE` and `PIN` environment variables before running this example.
+Set the `FETCHTV_CLIENT_ID`, `ACTIVATION_CODE` and `PIN` environment variables.
+Pass the client ID as `device_id` when creating the client. Fetch receives it at login.
 Box discovery happens asynchronously, so the example waits up to ten seconds.
 The context manager closes the client even if login fails.
 
@@ -49,7 +60,7 @@ import time
 
 from pyfetchtv.api.fetchtv import FetchTV
 
-with FetchTV() as client:
+with FetchTV(device_id=os.environ["FETCHTV_CLIENT_ID"]) as client:
     if not client.login(os.environ["ACTIVATION_CODE"], os.environ["PIN"]):
         raise SystemExit(f"FetchTV login failed ({client.login_error})")
 
@@ -189,6 +200,11 @@ time.sleep(CMD_DELAY)
 ```
 
 ## Dropped connections
+
+A successful `login()` starts the message socket in the background. `is_connected` stays true for the
+logged-in session until `close()`. Use `is_socket_connected` to check whether the socket is open right now.
+If the first connection fails, the client retries automatically with increasing delays up to 60 seconds.
+Closing the client stops retries. Messages from replaced sockets are ignored.
 
 The message connection to Fetch drops from time to time and reconnects by itself, usually within a second: as
 soon as the socket closes (waiting longer between attempts while they keep failing), when a send fails, and when
