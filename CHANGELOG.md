@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.2 (2026-12-20)
+
+### Added
+- Use `is_socket_connected` to check whether the message socket is open.
+- Document how to create and reuse a separate client ID for each application.
+
+### Fixed
+- Retry failed initial socket connections, stop retries on close and ignore messages from replaced sockets.
+- Recognise rewind and handle unknown playback states without interrupting box updates.
+
 ## 0.8.1 (2026-12-20)
 
 ### Fixed
