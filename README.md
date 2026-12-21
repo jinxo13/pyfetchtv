@@ -73,14 +73,20 @@ with FetchTV(device_id=os.environ["FETCHTV_CLIENT_ID"]) as client:
     if not boxes:
         raise SystemExit("No boxes found. Check that your FetchTV box is online.")
 
+    print(client.account.software_version, client.account.firmware_version)
     for terminal_id, box in boxes.items():
-        print(terminal_id, box.label)
+        print(terminal_id, box.label, box.sui_version, box.api_version)
 ```
 
 `login()` returns `False` on failure. Check `client.login_error` for an API error
 code, an HTTP status such as `HTTP_401`, or `TIMEOUT`, `NETWORK_ERROR` or
 `INVALID_RESPONSE`. API requests use a 5-second connection timeout and a
 30-second read timeout.
+
+Fetch supplies the account software and firmware release at login. These values
+do not confirm which firmware is running on any particular box. Each box reports
+its own user interface (`sui_version`) and API (`api_version`) versions.
+Missing versions return `None` and are omitted from `to_dict()`.
 
 ## Tests
 

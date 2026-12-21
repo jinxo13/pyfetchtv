@@ -160,3 +160,13 @@ class SetTopBox(JsonObject):
     @json_property(path='$.sysInfo.uptime')
     def up_from(self) -> int:
         return 0
+
+    @json_property(path='$.sysInfo.suiVersion')
+    def sui_version(self) -> str | None:
+        """User interface version reported by this box."""
+        return None
+
+    @json_property(path='$.sysInfo.apiVersion')
+    def api_version(self) -> str | int | None:
+        """API version reported by this box."""
+        return None

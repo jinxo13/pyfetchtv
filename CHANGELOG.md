@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3 (2026-12-22)
+
+### Added
+- Expose software and firmware release versions on the account and UI and API versions on each box.
+
 ## 0.8.2 (2026-12-20)
 
 ### Added

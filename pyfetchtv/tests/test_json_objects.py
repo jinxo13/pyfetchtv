@@ -31,6 +31,26 @@ class JsonUtilsTests(unittest.TestCase):
         self.assertEqual(json_utils._parse.cache_info().misses, 1)
 
 
+class VersionMetadataTests(unittest.TestCase):
+    def test_release_and_box_versions(self):
+        account = Account({"terminals": [], "release": {
+            "software_version": "4.9 Jervis Bay", "firmware": {"version": "3.7.12261"}}})
+        box = SetTopBox({"sysInfo": {"suiVersion": "4.8", "apiVersion": "2"}})
+        self.assertEqual(account.software_version, "4.9 Jervis Bay")
+        self.assertEqual(account.to_dict()["firmware_version"], "3.7.12261")
+        self.assertEqual(box.sui_version, "4.8")
+        self.assertEqual(box.to_dict()["api_version"], "2")
+        self.assertNotIn("firmware_version", box.to_dict())
+
+    def test_missing_versions(self):
+        account = Account({"terminals": []})
+        box = SetTopBox({})
+        self.assertIsNone(account.software_version)
+        self.assertIsNone(account.firmware_version)
+        self.assertIsNone(box.sui_version)
+        self.assertIsNone(box.api_version)
+
+
 class SetTopBoxTests(unittest.TestCase):
     def setUp(self):
         self.box = SetTopBox(fixtures.box_json())
